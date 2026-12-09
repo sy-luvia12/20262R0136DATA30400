@@ -21,7 +21,7 @@ The baseline uses Python and NumPy and runs on CPU; it does not require the GPU.
 
 ```bash
 python3 bm25_baseline.py --mode validate --data-dir data
-python3 bm25_baseline.py --mode test --data-dir data --output studentID_final.csv
+python3 bm25_baseline.py --mode test --data-dir data --output 2025320513_final.csv
 ```
 
 Install NumPy first if it is not already available:
@@ -32,8 +32,9 @@ python3 -m pip install numpy
 
 Validation uses a deterministic 20% holdout from `train_gold.json` and reports
 Recall@10. The test mode writes the Kaggle CSV with columns `query_id` and
-`item_id_1` through `item_id_10`. Replace `studentID` with the assigned student ID
-in the output filename before submitting to Kaggle.
+`item_id_1` through `item_id_10`. The final Kaggle filename must use the assigned
+student ID: `2025320513_final.csv`. Keep iteration files separate, such as
+`2025320513_v03.csv`, and use `_final.csv` for the final result.
 
 ## Reproducibility
 
@@ -55,8 +56,16 @@ data files in `data/` and installing `requirements-gpu.txt`.
 python -m pip install -r requirements-gpu.txt
 python dense_retrieval.py --mode dense_validate --data-dir data
 python dense_retrieval.py --mode finetune_validate --data-dir data --epochs 1
+python dense_retrieval.py --mode hybrid_validate --data-dir data --epochs 1
+python dense_retrieval.py --mode ltr_validate --data-dir data --epochs 1
+python dense_retrieval.py --mode stage2_validate --data-dir data --epochs 1
+python dense_retrieval.py --mode review_mean_validate --data-dir data --epochs 1
+python dense_retrieval.py --mode finetune_validate --data-dir data --epochs 1 \
+  --words-per-review 100
 python dense_retrieval.py --mode submit --data-dir data --epochs 1 \
-  --output outputs/studentID_e5_final.csv
+  --output outputs/2025320513_final.csv
+python dense_retrieval.py --mode stage2_submit --data-dir data --epochs 1 \
+  --output outputs/2025320513_v03.csv
 ```
 
 The dense experiment requires the assigned SageMaker CUDA GPU. It uses the pinned

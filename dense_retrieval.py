@@ -16,6 +16,8 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoModel, AutoTokenizer
 
+from bm25_baseline import BM25Index, product_text as bm25_product_text, query_text as bm25_query_text, tokenize as bm25_tokenize
+
 
 SEED = 42
 TOP_K = 10
@@ -154,6 +156,193 @@ def ranked_predictions(
     return all_predictions
 
 
+def ranked_review_mean_predictions(
+    queries: list[dict], item_ids: list[str], product_vectors: torch.Tensor,
+    tokenizer, model, device, amp_dtype, args,
+) -> list[list[str]]:
+    """Encode reviews independently and average normalized review vectors."""
+    model.eval()
+    review_groups = [
+        [" ".join(WORD_RE.findall(clean_review(review.get("text", "")))[:args.words_per_review])
+         for review in query.get("reviews", [])]
+        for query in queries
+    ]
+    flattened = [review for group in review_groups for review in group]
+    vectors = encode_texts(
+        flattened, "query: ", tokenizer, model, device, amp_dtype,
+        args.max_query_length, args.inference_batch_size,
+    )
+    offsets = np.cumsum([0, *[len(group) for group in review_groups]])
+    query_vectors = []
+    for start, end in zip(offsets[:-1], offsets[1:]):
+        if start == end:
+            query_vectors.append(torch.zeros(product_vectors.shape[1], device=device))
+        else:
+            query_vectors.append(F.normalize(vectors[start:end].mean(dim=0), p=2, dim=0))
+    query_vectors = torch.stack(query_vectors)
+    scores = query_vectors @ product_vectors.T
+    top_indices = torch.topk(scores, k=TOP_K, dim=1).indices.cpu().tolist()
+    return [[item_ids[i] for i in row] for row in top_indices]
+
+
+def ranked_dense_candidates(
+    queries: list[dict], item_ids: list[str], product_vectors: torch.Tensor,
+    tokenizer, model, device, amp_dtype, args, candidate_k: int,
+) -> list[list[str]]:
+    """Return dense rankings wider than Top-10 for candidate fusion."""
+    model.eval()
+    query_texts = [review_query(query, args.words_per_review) for query in queries]
+    rankings: list[list[str]] = []
+    for start in range(0, len(queries), args.inference_batch_size):
+        vectors = encode_texts(
+            query_texts[start : start + args.inference_batch_size],
+            "query: ", tokenizer, model, device, amp_dtype,
+            args.max_query_length, args.inference_batch_size,
+        )
+        scores = vectors @ product_vectors.T
+        top_indices = torch.topk(scores, k=candidate_k, dim=1).indices.cpu().tolist()
+        rankings.extend([[item_ids[i] for i in row] for row in top_indices])
+    return rankings
+
+
+def dense_candidates_with_scores(
+    queries, item_ids, product_vectors, tokenizer, model, device, amp_dtype, args,
+):
+    """Return top candidates and their actual cosine similarities."""
+    model.eval()
+    texts = [review_query(query, args.words_per_review) for query in queries]
+    rankings, similarities = [], []
+    for start in range(0, len(queries), args.inference_batch_size):
+        vectors = encode_texts(
+            texts[start:start + args.inference_batch_size], "query: ", tokenizer, model,
+            device, amp_dtype, args.max_query_length, args.inference_batch_size,
+        )
+        values, indices = torch.topk(vectors @ product_vectors.T, k=args.candidate_k, dim=1)
+        rankings.extend([[item_ids[i] for i in row] for row in indices.cpu().tolist()])
+        similarities.extend(values.cpu().tolist())
+    return rankings, similarities
+
+
+def stage2_features(queries, dense_ranked, similarities, lexical_ranked, catalog_by_id):
+    """Use dense scores, both ranks, and title/store term overlap."""
+    candidate_rows, feature_rows = [], []
+    for query, dense_row, score_row, lexical_row in zip(
+        queries, dense_ranked, similarities, lexical_ranked
+    ):
+        dense_info = {item_id: (rank, score) for rank, (item_id, score) in
+                      enumerate(zip(dense_row, score_row), 1)}
+        lexical_ranks = {item_id: rank for rank, item_id in enumerate(lexical_row, 1)}
+        candidates = list(dict.fromkeys([*dense_row, *lexical_row]))
+        query_terms = set(bm25_tokenize(bm25_query_text(query)))
+        features = np.zeros((len(candidates), 5), dtype=np.float32)
+        for index, item_id in enumerate(candidates):
+            if item_id in dense_info:
+                rank, score = dense_info[item_id]
+                features[index, 0] = score
+                features[index, 1] = 1 / rank
+            if item_id in lexical_ranks:
+                features[index, 2] = 1 / lexical_ranks[item_id]
+            item = catalog_by_id[item_id]
+            for column, field in ((3, "title"), (4, "store")):
+                terms = set(bm25_tokenize(item.get(field) or ""))
+                features[index, column] = len(query_terms & terms) / max(1, len(terms))
+        candidate_rows.append(candidates)
+        feature_rows.append(features)
+    return candidate_rows, feature_rows
+
+
+def reciprocal_rank_fusion(dense_ranked, lexical_ranked, rrf_k: int) -> list[list[str]]:
+    """Fuse independent dense and BM25 candidate lists without score-scale tuning."""
+    fused = []
+    for dense_row, lexical_row in zip(dense_ranked, lexical_ranked):
+        scores: dict[str, float] = {}
+        for rank, item_id in enumerate(dense_row, start=1):
+            scores[item_id] = scores.get(item_id, 0.0) + 1.0 / (rrf_k + rank)
+        for rank, item_id in enumerate(lexical_row, start=1):
+            scores[item_id] = scores.get(item_id, 0.0) + 1.0 / (rrf_k + rank)
+        fused.append(sorted(scores, key=lambda item_id: (-scores[item_id], item_id))[:TOP_K])
+    return fused
+
+
+def rank_features(dense_ranked, lexical_ranked):
+    """Create candidate IDs and reciprocal-rank feature rows for a query batch."""
+    candidate_rows = []
+    feature_rows = []
+    for dense_row, lexical_row in zip(dense_ranked, lexical_ranked):
+        dense_ranks = {item_id: rank for rank, item_id in enumerate(dense_row, start=1)}
+        lexical_ranks = {item_id: rank for rank, item_id in enumerate(lexical_row, start=1)}
+        candidates = list(dict.fromkeys([*dense_row, *lexical_row]))
+        features = np.zeros((len(candidates), 2), dtype=np.float32)
+        for index, item_id in enumerate(candidates):
+            if item_id in dense_ranks:
+                features[index, 0] = 1.0 / dense_ranks[item_id]
+            if item_id in lexical_ranks:
+                features[index, 1] = 1.0 / lexical_ranks[item_id]
+        candidate_rows.append(candidates)
+        feature_rows.append(features)
+    return candidate_rows, feature_rows
+
+
+def fit_listwise_ranker(candidate_rows, feature_rows, queries, args):
+    """Fit a compact listwise softmax ranker on dense/BM25 candidate features."""
+    max_candidates = 2 * args.candidate_k
+    usable = [
+        index for index, (candidates, query) in enumerate(zip(candidate_rows, queries))
+        if query["item_id"] in candidates
+    ]
+    if not usable:
+        raise RuntimeError("No training positives were found in the candidate union.")
+    feature_count = feature_rows[0].shape[1]
+    x_np = np.zeros((len(usable), max_candidates, feature_count), dtype=np.float32)
+    mask_np = np.zeros((len(usable), max_candidates), dtype=np.bool_)
+    y_np = np.zeros(len(usable), dtype=np.int64)
+    for row_index, source_index in enumerate(usable):
+        candidates = candidate_rows[source_index]
+        features = feature_rows[source_index]
+        count = min(len(candidates), max_candidates)
+        x_np[row_index, :count] = features[:count]
+        mask_np[row_index, :count] = True
+        y_np[row_index] = candidates.index(queries[source_index]["item_id"])
+
+    x_all = torch.from_numpy(x_np)
+    mask_all = torch.from_numpy(mask_np)
+    y_all = torch.from_numpy(y_np)
+    weights = torch.nn.Parameter(torch.ones(feature_count, dtype=torch.float32))
+    optimizer = torch.optim.AdamW([weights], lr=args.ltr_learning_rate, weight_decay=0.01)
+    for epoch in range(args.ltr_epochs):
+        order = list(range(len(usable)))
+        random.Random(args.seed + epoch).shuffle(order)
+        loss_total = 0.0
+        batches = 0
+        for start in range(0, len(order), args.ltr_batch_size):
+            batch = order[start : start + args.ltr_batch_size]
+            scores = torch.einsum("bkd,d->bk", x_all[batch], weights)
+            scores = scores.masked_fill(~mask_all[batch], -1e4)
+            loss = F.cross_entropy(scores, y_all[batch])
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            loss_total += float(loss.detach().item())
+            batches += 1
+        print(
+            f"LTR epoch={epoch + 1}/{args.ltr_epochs} "
+            f"loss={loss_total / max(1, batches):.4f} "
+            f"weights={weights.detach().tolist()} "
+            f"candidate coverage={len(usable):,}/{len(queries):,}",
+            flush=True,
+        )
+    return weights.detach().cpu().numpy(), len(usable)
+
+
+def rank_with_listwise_model(candidate_rows, feature_rows, weights):
+    predictions = []
+    for candidates, features in zip(candidate_rows, feature_rows):
+        scores = features @ weights
+        indices = sorted(range(len(candidates)), key=lambda i: (-float(scores[i]), candidates[i]))
+        predictions.append([candidates[index] for index in indices[:TOP_K]])
+    return predictions
+
+
 def make_split(train: list[dict], fraction: float, seed: int):
     indices = list(range(len(train)))
     random.Random(seed).shuffle(indices)
@@ -179,6 +368,169 @@ def validate_dense(catalog, train, tokenizer, model, device, amp_dtype, args):
     print(f"Validation Recall@10: {recall:.5f} ({len(valid):,} queries)", flush=True)
     print(f"Validation elapsed: {time.time() - started:.1f}s", flush=True)
     return recall
+
+
+def validate_review_mean(catalog, train, tokenizer, model, device, amp_dtype, args):
+    """Compare fine-tuned retrieval using concatenated vs mean-of-reviews queries."""
+    train_indices, valid_indices = make_split(train, args.validation_fraction, args.seed)
+    valid = [train[index] for index in valid_indices]
+    item_ids = [item["item_id"] for item in catalog]
+    print("Fine-tuning E5 on the training split...", flush=True)
+    fine_tune(train, tokenizer, model, device, amp_dtype, args, train_indices)
+    print("Embedding catalog and encoding validation queries...", flush=True)
+    product_vectors = embed_catalog(catalog, tokenizer, model, device, amp_dtype, args)
+    concat = ranked_predictions(
+        valid, item_ids, product_vectors, tokenizer, model, device, amp_dtype, args
+    )
+    mean = ranked_review_mean_predictions(
+        valid, item_ids, product_vectors, tokenizer, model, device, amp_dtype, args
+    )
+    concat_recall = score_recall(valid, concat)
+    mean_recall = score_recall(valid, mean)
+    print(f"Concatenated reviews Recall@10: {concat_recall:.5f}", flush=True)
+    print(f"Mean of independent review vectors Recall@10: {mean_recall:.5f}", flush=True)
+    return mean_recall
+
+
+def validate_hybrid(catalog, train, tokenizer, model, device, amp_dtype, args):
+    """Fine-tune E5, then fuse its candidates with BM25 using reciprocal ranks."""
+    train_indices, valid_indices = make_split(train, args.validation_fraction, args.seed)
+    valid = [train[index] for index in valid_indices]
+    item_ids = [item["item_id"] for item in catalog]
+
+    print("Fine-tuning E5 on the training split...", flush=True)
+    fine_tune(train, tokenizer, model, device, amp_dtype, args, train_indices)
+    print("Embedding catalog and generating dense candidates...", flush=True)
+    product_vectors = embed_catalog(catalog, tokenizer, model, device, amp_dtype, args)
+    dense_ranked = ranked_dense_candidates(
+        valid, item_ids, product_vectors, tokenizer, model, device, amp_dtype, args, args.candidate_k
+    )
+
+    print("Building BM25 index and generating lexical candidates...", flush=True)
+    bm25_index = BM25Index(bm25_product_text(item) for item in catalog)
+    lexical_ranked = []
+    for position, query in enumerate(valid, start=1):
+        lexical_ranked.append(bm25_index.search(bm25_query_text(query), item_ids, k=args.candidate_k))
+        if position % 500 == 0:
+            print(f"BM25 candidates: {position:,}/{len(valid):,}", flush=True)
+
+    dense_recall = score_recall(valid, [row[:TOP_K] for row in dense_ranked])
+    lexical_recall = score_recall(valid, [row[:TOP_K] for row in lexical_ranked])
+    hybrid = reciprocal_rank_fusion(dense_ranked, lexical_ranked, args.rrf_k)
+    hybrid_recall = score_recall(valid, hybrid)
+    print(f"Dense-only Recall@10: {dense_recall:.5f}", flush=True)
+    print(f"BM25-only Recall@10: {lexical_recall:.5f}", flush=True)
+    print(f"Hybrid RRF Recall@10: {hybrid_recall:.5f} ({len(valid):,} queries)", flush=True)
+    return hybrid_recall
+
+
+def validate_ltr(catalog, train, tokenizer, model, device, amp_dtype, args):
+    """Train and validate a listwise reranker over E5 and BM25 candidates."""
+    train_indices, valid_indices = make_split(train, args.validation_fraction, args.seed)
+    rank_train = [train[index] for index in train_indices]
+    valid = [train[index] for index in valid_indices]
+    item_ids = [item["item_id"] for item in catalog]
+
+    print("Fine-tuning E5 on the training split...", flush=True)
+    fine_tune(train, tokenizer, model, device, amp_dtype, args, train_indices)
+    print("Embedding catalog and generating dense candidates...", flush=True)
+    product_vectors = embed_catalog(catalog, tokenizer, model, device, amp_dtype, args)
+    dense_train = ranked_dense_candidates(
+        rank_train, item_ids, product_vectors, tokenizer, model, device, amp_dtype, args, args.candidate_k
+    )
+    dense_valid = ranked_dense_candidates(
+        valid, item_ids, product_vectors, tokenizer, model, device, amp_dtype, args, args.candidate_k
+    )
+
+    print("Building BM25 index and generating lexical candidates...", flush=True)
+    bm25_index = BM25Index(bm25_product_text(item) for item in catalog)
+    lexical_train = []
+    for position, query in enumerate(rank_train, start=1):
+        lexical_train.append(bm25_index.search(bm25_query_text(query), item_ids, k=args.candidate_k))
+        if position % 2_000 == 0:
+            print(f"BM25 training candidates: {position:,}/{len(rank_train):,}", flush=True)
+    lexical_valid = []
+    for position, query in enumerate(valid, start=1):
+        lexical_valid.append(bm25_index.search(bm25_query_text(query), item_ids, k=args.candidate_k))
+        if position % 500 == 0:
+            print(f"BM25 validation candidates: {position:,}/{len(valid):,}", flush=True)
+
+    train_candidates, train_features = rank_features(dense_train, lexical_train)
+    valid_candidates, valid_features = rank_features(dense_valid, lexical_valid)
+    weights, covered = fit_listwise_ranker(train_candidates, train_features, rank_train, args)
+    predictions = rank_with_listwise_model(valid_candidates, valid_features, weights)
+    dense_recall = score_recall(valid, [row[:TOP_K] for row in dense_valid])
+    lexical_recall = score_recall(valid, [row[:TOP_K] for row in lexical_valid])
+    hybrid_recall = score_recall(
+        valid, reciprocal_rank_fusion(dense_valid, lexical_valid, args.rrf_k)
+    )
+    ltr_recall = score_recall(valid, predictions)
+    candidate_coverage = sum(
+        query["item_id"] in candidates for query, candidates in zip(valid, valid_candidates)
+    ) / max(1, len(valid))
+    print(f"Dense-only Recall@10: {dense_recall:.5f}", flush=True)
+    print(f"BM25-only Recall@10: {lexical_recall:.5f}", flush=True)
+    print(f"Equal-weight RRF Recall@10: {hybrid_recall:.5f}", flush=True)
+    print(f"LTR candidate coverage@{args.candidate_k * 2}: {candidate_coverage:.5f}", flush=True)
+    print(f"Listwise LTR Recall@10: {ltr_recall:.5f} ({len(valid):,} queries)", flush=True)
+    print(f"LTR training groups covered: {covered:,}/{len(rank_train):,}", flush=True)
+    return ltr_recall
+
+
+def lexical_candidates(queries, bm25_index, item_ids, args, label):
+    ranked = []
+    for position, query in enumerate(queries, 1):
+        ranked.append(bm25_index.search(bm25_query_text(query), item_ids, k=args.candidate_k))
+        if position % 2_000 == 0:
+            print(f"BM25 {label}: {position:,}/{len(queries):,}", flush=True)
+    return ranked
+
+
+def stage2_pipeline(catalog, train, test, tokenizer, model, device, amp_dtype, args):
+    """Train encoder and reranker on disjoint query sets; evaluate or submit."""
+    if test is None:
+        train_indices, valid_indices = make_split(train, args.validation_fraction, args.seed)
+        valid = [train[index] for index in valid_indices]
+    else:
+        train_indices = list(range(len(train)))
+        random.Random(args.seed).shuffle(train_indices)
+        valid = test
+    n_rank = int(len(train_indices) * args.rerank_fraction)
+    encoder_indices, rank_indices = train_indices[:-n_rank], train_indices[-n_rank:]
+    rank_train = [train[index] for index in rank_indices]
+    print(f"Encoder train={len(encoder_indices):,}; reranker train={len(rank_train):,}; "
+          f"evaluation={len(valid):,}", flush=True)
+    fine_tune(train, tokenizer, model, device, amp_dtype, args, encoder_indices)
+    item_ids = [item["item_id"] for item in catalog]
+    catalog_by_id = {item["item_id"]: item for item in catalog}
+    product_vectors = embed_catalog(catalog, tokenizer, model, device, amp_dtype, args)
+    dense_train, scores_train = dense_candidates_with_scores(
+        rank_train, item_ids, product_vectors, tokenizer, model, device, amp_dtype, args
+    )
+    dense_valid, scores_valid = dense_candidates_with_scores(
+        valid, item_ids, product_vectors, tokenizer, model, device, amp_dtype, args
+    )
+    bm25_index = BM25Index(bm25_product_text(item) for item in catalog)
+    lexical_train = lexical_candidates(rank_train, bm25_index, item_ids, args, "train")
+    lexical_valid = lexical_candidates(valid, bm25_index, item_ids, args, "evaluation")
+    train_candidates, train_features = stage2_features(
+        rank_train, dense_train, scores_train, lexical_train, catalog_by_id
+    )
+    valid_candidates, valid_features = stage2_features(
+        valid, dense_valid, scores_valid, lexical_valid, catalog_by_id
+    )
+    weights, covered = fit_listwise_ranker(train_candidates, train_features, rank_train, args)
+    predictions = rank_with_listwise_model(valid_candidates, valid_features, weights)
+    print(f"Stage-2 training candidate coverage: {covered:,}/{len(rank_train):,}", flush=True)
+    if test is None:
+        print(f"Dense-only Recall@10: {score_recall(valid, [row[:TOP_K] for row in dense_valid]):.5f}", flush=True)
+        print(f"BM25-only Recall@10: {score_recall(valid, [row[:TOP_K] for row in lexical_valid]):.5f}", flush=True)
+        print(f"Stage-2 Recall@10: {score_recall(valid, predictions):.5f}", flush=True)
+        covered_valid = sum(q["item_id"] in row for q, row in zip(valid, valid_candidates))
+        print(f"Evaluation candidate coverage: {covered_valid:,}/{len(valid):,}", flush=True)
+    else:
+        write_submission(valid, predictions, args.output)
+    return predictions
 
 
 def fine_tune(train, tokenizer, model, device, amp_dtype, args, train_indices):
@@ -269,10 +621,10 @@ def write_submission(queries, predictions, output: Path):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("dense_validate", "finetune_validate", "submit"), required=True)
+    parser.add_argument("--mode", choices=("dense_validate", "finetune_validate", "hybrid_validate", "ltr_validate", "review_mean_validate", "stage2_validate", "stage2_submit", "submit"), required=True)
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--cache-dir", type=Path, default=Path("/home/ec2-user/SageMaker/hf"))
-    parser.add_argument("--output", type=Path, default=Path("outputs/studentID_dense_final.csv"))
+    parser.add_argument("--output", type=Path, default=Path("outputs/2025320513_final.csv"))
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--validation-fraction", type=float, default=0.2)
     parser.add_argument("--batch-size", type=int, default=16)
@@ -284,6 +636,12 @@ def parse_args():
     parser.add_argument("--learning-rate", type=float, default=2e-5)
     parser.add_argument("--warmup-fraction", type=float, default=0.06)
     parser.add_argument("--contrastive-scale", type=float, default=20.0)
+    parser.add_argument("--candidate-k", type=int, default=100)
+    parser.add_argument("--rrf-k", type=int, default=60)
+    parser.add_argument("--ltr-epochs", type=int, default=20)
+    parser.add_argument("--ltr-batch-size", type=int, default=256)
+    parser.add_argument("--ltr-learning-rate", type=float, default=0.03)
+    parser.add_argument("--rerank-fraction", type=float, default=0.25)
     parser.add_argument("--log-every", type=int, default=100)
     return parser.parse_args()
 
@@ -317,6 +675,28 @@ def main():
         )
         recall = score_recall(valid, predictions)
         print(f"Fine-tuned validation Recall@10: {recall:.5f} ({len(valid):,} queries)", flush=True)
+        return
+
+    if args.mode == "hybrid_validate":
+        validate_hybrid(catalog, train, tokenizer, model, device, amp_dtype, args)
+        return
+
+    if args.mode == "ltr_validate":
+        validate_ltr(catalog, train, tokenizer, model, device, amp_dtype, args)
+        return
+
+    if args.mode == "review_mean_validate":
+        validate_review_mean(catalog, train, tokenizer, model, device, amp_dtype, args)
+        return
+
+
+    if args.mode in ("stage2_validate", "stage2_submit"):
+        test = None
+        if args.mode == "stage2_submit":
+            test = load_json(args.data_dir / "test_queries.json")
+            if len(test) != 19_858:
+                raise ValueError(f"Expected 19,858 test queries, found {len(test):,}")
+        stage2_pipeline(catalog, train, test, tokenizer, model, device, amp_dtype, args)
         return
 
     model = fine_tune(train, tokenizer, model, device, amp_dtype, args, list(range(len(train))))
