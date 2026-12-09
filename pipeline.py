@@ -477,7 +477,7 @@ def final(args):
     def evaluate(rank_idx):
         return float((rank_idx[:, :10] == gold[:, None]).any(1).mean())
 
-    chosen = None
+    chosen = chosen_extra = None
     for tau in args.col_temperatures:
         for w in args.col_weights:
             blocks_i, scores = combined_scores(args, tau, w)
@@ -485,13 +485,18 @@ def final(args):
                 adjusted = greedy_assign(blocks_i, scores, penalty) if penalty > 0 else scores
                 ranked = rank(blocks_i, adjusted)
                 chosen = chosen if chosen is not None else ranked
+                if args.submit_extra and len(blocks_i) > 1 and chosen_extra is None:
+                    # validation-mode models also scored the test queries; write them as a submission
+                    chosen_extra = np.take_along_axis(blocks_i[1], np.argsort(-adjusted[1], axis=1, kind="stable"), axis=1)
                 if gold is not None:
                     print(f"col_tau={tau} col_w={w} assign_penalty={penalty} ce_w={args.ce_weight} "
                           f"R@1={float((ranked[:, 0] == gold).mean()):.5f} R@10={evaluate(ranked):.5f}",
                           flush=True)
+    item_ids = [item["item_id"] for item in catalog]
+    if chosen_extra is not None:
+        dr.write_submission(test, [[item_ids[i] for i in row[:10]] for row in chosen_extra], args.submit_extra)
     if gold is not None:
         return
-    item_ids = [item["item_id"] for item in catalog]
     dr.write_submission(eval_q, [[item_ids[i] for i in row[:10]] for row in chosen], args.output)
 
 
@@ -559,6 +564,7 @@ def main():
     p.add_argument("--pseudo-threshold", type=float, default=0.9)
     p.add_argument("--exclude-seen", action="store_true")
     p.add_argument("--pair-weight", type=float, default=0.0)
+    p.add_argument("--submit-extra", type=Path, default=None)
     p.add_argument("--twin-betas", type=float, nargs="+", default=[1.0])
     p.add_argument("--twin-temps", type=float, nargs="+", default=[0.02])
     args = p.parse_args()
