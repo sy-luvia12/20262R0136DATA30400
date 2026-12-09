@@ -179,7 +179,7 @@ def retrieve(args):
         top_i, top_s = [], []
         for start in range(0, len(queries), 1024):
             scores = (vectors[start:start + 1024] @ items.T).float()
-            if exclude:  # products already linked to training reviews cannot be test answers
+            if exclude and args.exclude_seen:  # off by default: Kaggle showed test answers overlap training products
                 scores[:, seen] = -1e4
             s, i = torch.topk(scores, args.k, dim=1)
             top_i.append(i.cpu().numpy().astype(np.int32))
@@ -463,6 +463,7 @@ def main():
     p.add_argument("--assign-penalties", type=float, nargs="+", default=[0.0])
     p.add_argument("--pseudo", default=None)
     p.add_argument("--pseudo-threshold", type=float, default=0.9)
+    p.add_argument("--exclude-seen", action="store_true")
     args = p.parse_args()
     dr.seed_everything(args.seed)
     {"encoder": train_encoder, "retrieve": retrieve, "mine": mine, "cross": train_cross,
