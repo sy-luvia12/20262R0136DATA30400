@@ -47,7 +47,42 @@ are repeated once in the indexed document to give those fields additional weight
 See [`experiments.md`](experiments.md) for the Korean log of changes, reasons,
 validation scores, and Kaggle public scores for each experiment.
 
-## GPU dense retrieval
+## Final pipeline (reproduces the best submission)
+
+Run on the SageMaker GPU notebook (`ml.g6.2xlarge`, one NVIDIA L4) from the repository root,
+with the four data files in `data/`:
+
+```bash
+python -m pip install -r requirements-gpu.txt
+./run_all.sh
+```
+
+`run_all.sh` calls the stages of `pipeline.py` in order and writes
+`outputs/2025320513_final.csv`, then checks it with `check_submission.py`. Intermediate
+files (encoders, candidate lists, scores) go to `$WORK` (default
+`/home/ec2-user/SageMaker/work`); logs go to `logs/`. All seeds are fixed in
+`dense_retrieval.seed_everything` (random, NumPy, PyTorch, CUDA, cuDNN deterministic).
+
+| Step | Stage | What it does |
+|---|---|---|
+| 1 | `encoder r1`, `retrieve`, `mine` | Fine-tune `intfloat/e5-base-v2` (pinned revision) as a dual encoder with symmetric in-batch InfoNCE on 16,000 training review sets; keep 4,000 for validation; mine hard negatives |
+| 2 | `encoder r3` | Retrain with one mined hard negative per query and a review-set pair loss (3 vs. 2 reviews of the same product) |
+| 3 | `pseudo`, `encoder r4` | Add test/held-out review sets whose top-1 prediction is confident (probability ≥ 0.8) as pseudo-labeled pairs and retrain |
+| 4 | `twin` | Add evidence from labeled training review sets that resemble the query (softmax over review-set similarity, weight 0.2) |
+| 5 | `cross`, `rerank` | Train an E5 cross-encoder with a listwise loss (1 positive + 7 hard negatives) and rescore the top 30 candidates |
+| 6 | `final` | Combine scores with a row softmax and a column softmax over all test queries (dual-softmax), write top 10 |
+
+Validation numbers for every step and the Kaggle public score of each submission are in
+[`experiments.md`](experiments.md).
+
+### Data and model rules
+
+- Only the course files in `data/` are used. Test reviews are used without labels.
+- `intfloat/e5-base-v2` is pre-trained on CCPairs and MS MARCO / NQ / NLI, not on Amazon
+  product data; it is fine-tuned here only on `train_gold.json`.
+- No external LLM API is called; no review text leaves the notebook.
+
+## Earlier GPU experiments (dense_retrieval.py)
 
 Run `dense_retrieval.py` from the SageMaker notebook after placing the four course
 data files in `data/` and installing `requirements-gpu.txt`.

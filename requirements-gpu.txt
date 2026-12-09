@@ -1,2 +1,6 @@
-# PyTorch and CUDA are provided by the SageMaker conda_pytorch environment.
+# Versions of the SageMaker notebook's default python environment used for the final run.
+# PyTorch with CUDA is preinstalled there (torch 2.12.1+cu130).
+numpy
 transformers==4.51.3
+lightgbm==4.7.0
+scikit-learn==1.7.2
