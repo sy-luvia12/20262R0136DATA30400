@@ -575,9 +575,14 @@ def main():
     p.add_argument("--pair-weight", type=float, default=0.0)
     p.add_argument("--submit-extra", type=Path, default=None)
     p.add_argument("--twin-test", action="store_true")
+    p.add_argument("--base-model", default=None)
+    p.add_argument("--base-revision", default=None)
     p.add_argument("--twin-betas", type=float, nargs="+", default=[1.0])
     p.add_argument("--twin-temps", type=float, nargs="+", default=[0.02])
     args = p.parse_args()
+    global MODEL_NAME, MODEL_REVISION
+    if args.base_model:  # e.g. intfloat/e5-large-v2, pinned to a commit for reproducibility
+        MODEL_NAME, MODEL_REVISION = args.base_model, args.base_revision
     dr.seed_everything(args.seed)
     {"encoder": train_encoder, "retrieve": retrieve, "mine": mine, "cross": train_cross,
      "rerank": rerank, "final": final, "pseudo": pseudo, "twin": twin}[args.stage](args)
