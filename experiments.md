@@ -7,7 +7,7 @@
 | 실험 | 방법 | 검증 Recall@10 | Kaggle 공개 Recall@10 | 변경 요약 |
 |---|---|---:|---:|---|
 | 0 | BM25 | 0.25550 (4,000개) | 0.26216 (2026-12-09 기준 60위) | 다섯 리뷰를 합쳐 상품 메타데이터와 어휘 검색 |
-| 1 | E5-base-v2 dense retrieval | 실행 전 | 실행 전 | 리뷰와 상품을 문장 임베딩으로 바꾸어 의미 기반 검색 |
+| 1 | E5-base-v2 dense retrieval | 실행 전 | 실행 전 | GPU 시작 대기 중 |
 | 2 | E5-base-v2 fine-tuning | 실행 전 | 실행 전 | 학습 상품 쌍으로 in-batch contrastive 학습 |
 
 ## 실험 0 — BM25 기준선
@@ -24,7 +24,7 @@
 - **바꿀 점:** BM25 대신 E5-base-v2로 다섯 리뷰를 질의 벡터로, 상품 메타데이터를 상품 벡터로 인코딩하고 코사인 유사도로 Top-10을 찾는다. 이번 실험에서는 모델 가중치를 학습하지 않는다.
 - **이유:** 어휘가 다르더라도 의미가 유사한 리뷰와 상품을 매칭할 수 있는지 분리해 측정한다. [E5 모델 카드](https://huggingface.co/intfloat/e5-base-v2/blob/f52bf8ec8c7124536f0efb74aca902b2995e5bcd/README.md)는 retrieval에 `query:`와 `passage:` 접두어를 요구하며 영어 텍스트를 지원한다고 명시한다. [E5 논문](https://arxiv.org/abs/2212.03533)은 사전학습 자료를 웹·Common Crawl·커뮤니티 질의응답 등에서 만든 일반 텍스트 쌍으로 설명하고 Amazon 상품 데이터 fine-tuning은 보고하지 않는다. 모델 카드에 Amazon 관련 공개 벤치마크 결과가 표시되어 있으므로, 이를 사전학습 자료로 혼동하지 않도록 학습 자료 설명을 논문에서 별도로 확인했다.
 - **GPU:** `ml.g6.2xlarge`의 NVIDIA L4에서 임베딩 추론을 실행한다. 카탈로그 벡터는 재계산하지 않도록 `SageMaker` 폴더에 저장할 예정이다.
-- **상태:** GPU 로그인 및 실행 대기.
+- **상태:** 2026-12-09에 SageMaker에서 계정 `ku-bda-62`에 배정된 `ml.g6.2xlarge` 인스턴스를 확인했다. GPU는 NVIDIA L4 환경으로 안내되어 있다. 인스턴스 시작을 요청했으나 현재 상태가 `Pending`이고 JupyterLab 열기가 비활성화되어 실험은 아직 시작하지 못했다. 따라서 검증 점수는 아직 없다. 코드를 사전 점검하는 과정에서 경과 시간 측정에 필요한 `time` import가 누락된 것을 발견해 수정했고, Python 문법 검사를 통과했다.
 
 ## 실험 2 — 학습 데이터로 dual encoder fine-tuning (예정)
 
