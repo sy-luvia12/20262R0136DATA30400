@@ -234,7 +234,13 @@ def twin(args):
               args.max_product_length)
     labeled_text = query_texts(train_q, args.words_per_review)
     labeled_item = [index[q["item_id"]] for q in train_q]
-    if args.split == "val":
+    if args.twin_test:  # apply a validation-mode encoder to the test set: index every labeled review set
+        eval_q = test
+        labeled_text = query_texts(train, args.words_per_review)
+        labeled_item = [index[q["item_id"]] for q in train]
+        twinned = set()
+        q_text = query_texts(eval_q, args.words_per_review)
+    elif args.split == "val":
         twinned = set(random.Random(args.seed).sample(range(len(eval_q)), len(eval_q) // 2))
         q_text = [subset_query(q, 0, 3, args.words_per_review) for q in eval_q]
         for n in sorted(twinned):
@@ -275,7 +281,9 @@ def twin(args):
         s, i = torch.topk(scored(beta, temp, start, start + 1024), args.k, dim=1)
         top_i.append(i.cpu().numpy().astype(np.int32))
         top_s.append(s.cpu().numpy().astype(np.float32))
-    np.savez(work_path(args, f"{args.name}_twin_ret.npz"), eval_idx=np.concatenate(top_i),
+    out = (args.work_dir / "full" / f"{args.name}tw_ret.npz") if args.twin_test else work_path(args, f"{args.name}_twin_ret.npz")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(out, eval_idx=np.concatenate(top_i),
              eval_score=np.concatenate(top_s), eval_qid=np.array([q["query_id"] for q in eval_q]))
     print(f"Saved twin-augmented candidates (beta={beta}, temp={temp})", flush=True)
 
@@ -565,6 +573,7 @@ def main():
     p.add_argument("--exclude-seen", action="store_true")
     p.add_argument("--pair-weight", type=float, default=0.0)
     p.add_argument("--submit-extra", type=Path, default=None)
+    p.add_argument("--twin-test", action="store_true")
     p.add_argument("--twin-betas", type=float, nargs="+", default=[1.0])
     p.add_argument("--twin-temps", type=float, nargs="+", default=[0.02])
     args = p.parse_args()
