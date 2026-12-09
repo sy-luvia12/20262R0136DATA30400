@@ -195,6 +195,72 @@ def retrieve(args):
     np.savez(work_path(args, f"{args.name}_ret.npz"), **result)
 
 
+def subset_query(instance, start, end, words_per_review):
+    return dr.review_query({"reviews": instance["reviews"][start:end]}, words_per_review)
+
+
+def twin(args):
+    """Review-to-review matching: a product's score also uses the similarity between the
+    evaluation reviews and the labeled training reviews of that product.
+
+    val : the validation split has no product overlap with training, so overlap is simulated.
+          Half of the validation instances are split into a 3-review query and a 2-review
+          "twin" that joins the labeled index; the other half have no twin.
+    full: index = all 20,000 training review sets; queries = test review sets.
+    """
+    catalog, train, test = load_data(args.data_dir)
+    train_q, eval_q, _ = split_queries(train, test, args.split)
+    index = {item["item_id"]: n for n, item in enumerate(catalog)}
+    tokenizer, model = load_bi_encoder(work_path(args, args.name), args.cache_dir)
+    P = embed([dr.product_passage(item) for item in catalog], "passage: ", tokenizer, model,
+              args.max_product_length)
+    labeled_text = query_texts(train_q, args.words_per_review)
+    labeled_item = [index[q["item_id"]] for q in train_q]
+    if args.split == "val":
+        twinned = set(random.Random(args.seed).sample(range(len(eval_q)), len(eval_q) // 2))
+        q_text = [subset_query(q, 0, 3, args.words_per_review) for q in eval_q]
+        for n in sorted(twinned):
+            labeled_text.append(subset_query(eval_q[n], 3, 5, args.words_per_review))
+            labeled_item.append(index[eval_q[n]["item_id"]])
+    else:
+        twinned = set()
+        q_text = query_texts(eval_q, args.words_per_review)
+    Q = embed(q_text, "query: ", tokenizer, model, args.max_query_length)
+    T = embed(labeled_text, "query: ", tokenizer, model, args.max_query_length)
+    item_of_t = torch.as_tensor(labeled_item, device="cuda")
+    gold = (torch.as_tensor([index[q["item_id"]] for q in eval_q], device="cuda")
+            if "item_id" in eval_q[0] else None)
+    mask = torch.as_tensor([n in twinned for n in range(len(eval_q))], device="cuda")
+
+    def scored(beta, margin, start, end):
+        s = (Q[start:end] @ P.T).float()
+        tw = torch.relu((Q[start:end] @ T.T).float() - margin) * beta
+        s.index_add_(1, item_of_t, tw)  # each product has at most one labeled review set here
+        return s
+
+    grid = [(b, m) for b in args.twin_betas for m in args.twin_margins]
+    if gold is not None:
+        for beta, margin in grid:
+            hits = []
+            for start in range(0, len(eval_q), 1024):
+                top = torch.topk(scored(beta, margin, start, start + 1024), 10, dim=1).indices
+                hits.append((top == gold[start:start + 1024, None]).any(1))
+            hits = torch.cat(hits)
+            print(f"twin beta={beta} margin={margin} R@10 all={hits.float().mean():.5f} "
+                  f"with-twin={hits[mask].float().mean():.5f} no-twin={hits[~mask].float().mean():.5f}",
+                  flush=True)
+        return
+    beta, margin = grid[0]
+    top_i, top_s = [], []
+    for start in range(0, len(eval_q), 1024):
+        s, i = torch.topk(scored(beta, margin, start, start + 1024), args.k, dim=1)
+        top_i.append(i.cpu().numpy().astype(np.int32))
+        top_s.append(s.cpu().numpy().astype(np.float32))
+    np.savez(work_path(args, f"{args.name}_twin_ret.npz"), eval_idx=np.concatenate(top_i),
+             eval_score=np.concatenate(top_s), eval_qid=np.array([q["query_id"] for q in eval_q]))
+    print(f"Saved twin-augmented candidates (beta={beta}, margin={margin})", flush=True)
+
+
 def mine(args):
     catalog, train, test = load_data(args.data_dir)
     train_q, _, _ = split_queries(train, test, args.split)
@@ -428,7 +494,7 @@ def pseudo(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("stage", choices=("encoder", "retrieve", "mine", "cross", "rerank", "final", "pseudo"))
+    p.add_argument("stage", choices=("encoder", "retrieve", "mine", "cross", "rerank", "final", "pseudo", "twin"))
     p.add_argument("--split", choices=("val", "full"), default="val")
     p.add_argument("--name", default="enc")
     p.add_argument("--data-dir", type=Path, default=Path("data"))
@@ -464,10 +530,12 @@ def main():
     p.add_argument("--pseudo", default=None)
     p.add_argument("--pseudo-threshold", type=float, default=0.9)
     p.add_argument("--exclude-seen", action="store_true")
+    p.add_argument("--twin-betas", type=float, nargs="+", default=[1.0])
+    p.add_argument("--twin-margins", type=float, nargs="+", default=[0.0])
     args = p.parse_args()
     dr.seed_everything(args.seed)
     {"encoder": train_encoder, "retrieve": retrieve, "mine": mine, "cross": train_cross,
-     "rerank": rerank, "final": final, "pseudo": pseudo}[args.stage](args)
+     "rerank": rerank, "final": final, "pseudo": pseudo, "twin": twin}[args.stage](args)
 
 
 if __name__ == "__main__":
