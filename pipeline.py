@@ -299,6 +299,15 @@ def pair_tokens(tokenizer, queries, passages, args):
                      padding=True, return_tensors="pt").to("cuda")
 
 
+def ce_logits(model, tokens):
+    """Mean-pooled token states -> linear score. E5 is trained with mean pooling, so its [CLS]
+    state (used by the default BERT classification head) barely varies across inputs."""
+    hidden = model.bert(**tokens).last_hidden_state
+    mask = tokens["attention_mask"].unsqueeze(-1).to(hidden.dtype)
+    pooled = (hidden * mask).sum(1) / mask.sum(1).clamp(min=1)
+    return model.classifier(model.dropout(pooled))
+
+
 def train_cross(args):
     dr.seed_everything(args.seed)
     catalog, train, test = load_data(args.data_dir)
@@ -331,7 +340,7 @@ def train_cross(args):
                     q_text.append(queries[i])
                     p_text.append(passages[item])
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                logits = model(**pair_tokens(tokenizer, q_text, p_text, args)).logits.float()
+                logits = ce_logits(model, pair_tokens(tokenizer, q_text, p_text, args)).float()
             logits = logits.view(-1, group)
             loss = F.cross_entropy(logits, torch.zeros(len(logits), dtype=torch.long, device="cuda"))
             optimizer.zero_grad(set_to_none=True)
@@ -378,7 +387,7 @@ def cross_scores(tokenizer, model, queries, passages, cand, args):
             chunk = pairs[start:start + args.ce_infer_batch]
             tokens = pair_tokens(tokenizer, [queries[q] for q, _ in chunk],
                                  [passages[cand[q, j]] for q, j in chunk], args)
-            values = model(**tokens).logits.float().squeeze(-1).cpu().numpy()
+            values = ce_logits(model, tokens).float().squeeze(-1).cpu().numpy()
             for (q, j), v in zip(chunk, values):
                 scores[q, j] = v
             if (start // args.ce_infer_batch) % 500 == 0:
