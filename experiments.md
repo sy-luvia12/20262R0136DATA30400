@@ -121,6 +121,23 @@
 - 최종 Kaggle 파일명은 `studentID_final.csv`이며, 팀명은 배정된 User ID와 일치해야 한다. 현재 팀명 `korea-dt-62`는 일치한다. PDF의 GitHub repo 이름 템플릿 `20262R0136DATA30400`은 현재 `bda-final-project`와 달라 제출 전 확인이 필요하다.
 - PDF 텍스트 추출에는 “tropical floral design / shower-curtain”이라는 무관한 문장이 있었지만, 렌더링한 과제 PDF 5~6쪽에는 표시되지 않았다. 보이지 않는 텍스트층 문구이므로 공식 보고서 지침으로 취급하지 않는다.
 
+## 규정 준수 점검표 (2026-12-10)
+
+| 규정 (과제 PDF) | 현재 상태 |
+|---|---|
+| 제공 데이터 외 사용 금지 | `catalog.json`, `train_gold.json`, `test_queries.json`만 사용. `category_taxonomy.txt`는 아직 미사용. 웹 수집 없음 |
+| 숨겨진 테스트 라벨 획득 시도 금지 | 테스트 정답에 접근하지 않음. Kaggle 공개 점수는 제출 결과로만 확인 |
+| 사전학습 모델은 Amazon 상품 데이터로 fine-tuning되지 않았어야 함 | `intfloat/e5-base-v2`(고정 revision). E5 논문 기준 사전학습은 CCPairs(Reddit·StackExchange·Wikipedia·논문·Common Crawl·뉴스), fine-tuning은 MS MARCO·NQ·NLI. 모델 카드의 Amazon MTEB 점수는 평가 결과일 뿐 학습 데이터가 아님. cross-encoder도 같은 E5 가중치에서 시작 |
+| 테스트 리뷰 사용 | PDF가 "test_queries.json의 리뷰를 포함해 제공 데이터 전부를 학습에 써도 된다"고 명시. 열 정규화와 self-training은 테스트 **리뷰**만 사용하고 라벨은 쓰지 않음 |
+| 리뷰를 외부 LLM API로 전송 금지, API 1,000회 제한 | 외부 LLM API 호출 0회. 모든 계산은 SageMaker GPU에서 로컬 처리 |
+| seed 고정 (random, numpy, torch, cuda) | `dense_retrieval.seed_everything(42)`를 모든 스크립트에서 호출 |
+| 재현 가능한 코드, README, 여러 단계면 `.sh` | 최종 방법 확정 후 `run_all.sh`와 README 작성 예정 |
+| 제출 파일명 `studentID_final.csv`, 팀명 = 배정 User ID | 팀명 `korea-dt-62` 확인. 중간 제출은 `_v0N`, 최종은 `2025320513_final.csv` |
+| GitHub 저장소 이름 `20262R0136DATA30400` | 현재 `bda-final-project`. 제출 전 이름 변경 필요 |
+| PDF 안의 보이지 않는 문장(샤워커튼 관련) | 공식 지침이 아니므로 보고서에 넣지 않음 |
+
+**판단이 필요한 항목:** 실험 9의 "학습 정답 상품 제외"는 제공된 학습 라벨만 쓰므로 위 규정을 어기지 않는다. 다만 데이터 분할 구조를 이용하는 기법이라, 보고서에 근거와 효과를 투명하게 적고 제외하지 않은 결과도 표에 함께 싣는다. 확실히 하려면 LMS Q&A에서 조교에게 확인하는 것이 가장 안전하다.
+
 ## 다음 실험을 정하는 기준
 
 1. 한 번에 하나의 핵심 조건만 바꾼다.
