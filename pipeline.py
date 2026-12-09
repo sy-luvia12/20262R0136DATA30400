@@ -91,6 +91,7 @@ def train_encoder(args):
     passages = [dr.product_passage(item) for item in catalog]
     queries = query_texts(train_q, args.words_per_review)
     gold = [index[q["item_id"]] for q in train_q]
+    instances = list(train_q)
     negatives = None
     if args.negatives:
         mined = json.loads(Path(args.negatives).read_text())
@@ -101,6 +102,7 @@ def train_encoder(args):
         added = [q for q in [*eval_q, *extra_q] if q["query_id"] in labels]
         queries += query_texts(added, args.words_per_review)
         gold += [labels[q["query_id"]] for q in added]
+        instances += added
         if negatives is not None:
             negatives += [[] for _ in added]
         print(f"Training pairs: {len(train_q):,} labeled + {len(added):,} pseudo-labeled", flush=True)
@@ -142,6 +144,22 @@ def train_encoder(args):
             loss = F.cross_entropy(logits, labels)
             # symmetric term: each positive product should also pick its own review set
             loss = loss + 0.5 * F.cross_entropy(logits[:, :len(batch)].T, labels)
+            if args.pair_weight > 0:
+                # review-set to review-set term: two disjoint review subsets of one product should match,
+                # which teaches the encoder to compare new reviews with labeled training reviews
+                halves = ([], [])
+                for i in batch:
+                    reviews = list(instances[i]["reviews"])
+                    rng.shuffle(reviews)
+                    halves[0].append(dr.review_query({"reviews": reviews[:3]}, args.words_per_review))
+                    halves[1].append(dr.review_query({"reviews": reviews[3:]}, args.words_per_review))
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    a, b = (dr.pooled_embeddings(model, tokenizer(["query: " + t for t in half],
+                            max_length=args.max_query_length, padding=True, truncation=True,
+                            return_tensors="pt").to("cuda")) for half in halves)
+                pair_logits = a @ b.T / args.temperature
+                loss = loss + args.pair_weight * 0.5 * (F.cross_entropy(pair_logits, labels)
+                                                        + F.cross_entropy(pair_logits.T, labels))
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -531,6 +549,7 @@ def main():
     p.add_argument("--pseudo", default=None)
     p.add_argument("--pseudo-threshold", type=float, default=0.9)
     p.add_argument("--exclude-seen", action="store_true")
+    p.add_argument("--pair-weight", type=float, default=0.0)
     p.add_argument("--twin-betas", type=float, nargs="+", default=[1.0])
     p.add_argument("--twin-temps", type=float, nargs="+", default=[0.02])
     args = p.parse_args()
