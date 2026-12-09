@@ -275,17 +275,18 @@ def twin(args):
                   f"with-twin={hits[mask].float().mean():.5f} no-twin={hits[~mask].float().mean():.5f}",
                   flush=True)
         return
-    beta, temp = grid[0]
-    top_i, top_s = [], []
-    for start in range(0, len(eval_q), 1024):
-        s, i = torch.topk(scored(beta, temp, start, start + 1024), args.k, dim=1)
-        top_i.append(i.cpu().numpy().astype(np.int32))
-        top_s.append(s.cpu().numpy().astype(np.float32))
-    out = (args.work_dir / "full" / f"{args.name}tw_ret.npz") if args.twin_test else work_path(args, f"{args.name}_twin_ret.npz")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(out, eval_idx=np.concatenate(top_i),
-             eval_score=np.concatenate(top_s), eval_qid=np.array([q["query_id"] for q in eval_q]))
-    print(f"Saved twin-augmented candidates (beta={beta}, temp={temp})", flush=True)
+    for n, (beta, temp) in enumerate(grid):  # one candidate file per setting; the first keeps the plain name
+        top_i, top_s = [], []
+        for start in range(0, len(eval_q), 1024):
+            s, i = torch.topk(scored(beta, temp, start, start + 1024), args.k, dim=1)
+            top_i.append(i.cpu().numpy().astype(np.int32))
+            top_s.append(s.cpu().numpy().astype(np.float32))
+        tag = "tw" if n == 0 else f"tw_b{beta}_t{temp}"
+        out = (args.work_dir / "full" / f"{args.name}{tag}_ret.npz") if args.twin_test else work_path(args, f"{args.name}_{tag}_ret.npz")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(out, eval_idx=np.concatenate(top_i),
+                 eval_score=np.concatenate(top_s), eval_qid=np.array([q["query_id"] for q in eval_q]))
+        print(f"Saved twin-augmented candidates to {out} (beta={beta}, temp={temp})", flush=True)
 
 
 def mine(args):
