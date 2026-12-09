@@ -232,33 +232,34 @@ def twin(args):
             if "item_id" in eval_q[0] else None)
     mask = torch.as_tensor([n in twinned for n in range(len(eval_q))], device="cuda")
 
-    def scored(beta, margin, start, end):
+    def scored(beta, temp, start, end):
         s = (Q[start:end] @ P.T).float()
-        tw = torch.relu((Q[start:end] @ T.T).float() - margin) * beta
+        # relative evidence: how strongly one labeled review set stands out among all of them
+        tw = torch.softmax((Q[start:end] @ T.T).float() / temp, dim=1) * beta
         s.index_add_(1, item_of_t, tw)  # each product has at most one labeled review set here
         return s
 
-    grid = [(b, m) for b in args.twin_betas for m in args.twin_margins]
+    grid = [(b, m) for b in args.twin_betas for m in args.twin_temps]
     if gold is not None:
-        for beta, margin in grid:
+        for beta, temp in grid:
             hits = []
             for start in range(0, len(eval_q), 1024):
-                top = torch.topk(scored(beta, margin, start, start + 1024), 10, dim=1).indices
+                top = torch.topk(scored(beta, temp, start, start + 1024), 10, dim=1).indices
                 hits.append((top == gold[start:start + 1024, None]).any(1))
             hits = torch.cat(hits)
-            print(f"twin beta={beta} margin={margin} R@10 all={hits.float().mean():.5f} "
+            print(f"twin beta={beta} temp={temp} R@10 all={hits.float().mean():.5f} "
                   f"with-twin={hits[mask].float().mean():.5f} no-twin={hits[~mask].float().mean():.5f}",
                   flush=True)
         return
-    beta, margin = grid[0]
+    beta, temp = grid[0]
     top_i, top_s = [], []
     for start in range(0, len(eval_q), 1024):
-        s, i = torch.topk(scored(beta, margin, start, start + 1024), args.k, dim=1)
+        s, i = torch.topk(scored(beta, temp, start, start + 1024), args.k, dim=1)
         top_i.append(i.cpu().numpy().astype(np.int32))
         top_s.append(s.cpu().numpy().astype(np.float32))
     np.savez(work_path(args, f"{args.name}_twin_ret.npz"), eval_idx=np.concatenate(top_i),
              eval_score=np.concatenate(top_s), eval_qid=np.array([q["query_id"] for q in eval_q]))
-    print(f"Saved twin-augmented candidates (beta={beta}, margin={margin})", flush=True)
+    print(f"Saved twin-augmented candidates (beta={beta}, temp={temp})", flush=True)
 
 
 def mine(args):
@@ -531,7 +532,7 @@ def main():
     p.add_argument("--pseudo-threshold", type=float, default=0.9)
     p.add_argument("--exclude-seen", action="store_true")
     p.add_argument("--twin-betas", type=float, nargs="+", default=[1.0])
-    p.add_argument("--twin-margins", type=float, nargs="+", default=[0.0])
+    p.add_argument("--twin-temps", type=float, nargs="+", default=[0.02])
     args = p.parse_args()
     dr.seed_everything(args.seed)
     {"encoder": train_encoder, "retrieve": retrieve, "mine": mine, "cross": train_cross,
