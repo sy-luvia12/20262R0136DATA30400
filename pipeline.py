@@ -95,6 +95,15 @@ def train_encoder(args):
     if args.negatives:
         mined = json.loads(Path(args.negatives).read_text())
         negatives = [mined[q["query_id"]] for q in train_q]
+    if args.pseudo:  # self-training: confident matches of unlabeled review sets (labels predicted, not given)
+        labels = json.loads(Path(args.pseudo).read_text())
+        _, eval_q, extra_q = split_queries(train, test, args.split)
+        added = [q for q in [*eval_q, *extra_q] if q["query_id"] in labels]
+        queries += query_texts(added, args.words_per_review)
+        gold += [labels[q["query_id"]] for q in added]
+        if negatives is not None:
+            negatives += [[] for _ in added]
+        print(f"Training pairs: {len(train_q):,} labeled + {len(added):,} pseudo-labeled", flush=True)
 
     tokenizer, model = load_bi_encoder(None, args.cache_dir)
     model.gradient_checkpointing_enable()
@@ -259,13 +268,23 @@ def train_cross(args):
 
 def rerank(args):
     catalog, train, test = load_data(args.data_dir)
-    _, eval_q, _ = split_queries(train, test, args.split)
+    _, eval_q, extra_q = split_queries(train, test, args.split)
     passages = [dr.product_passage(item) for item in catalog]
-    queries = query_texts(eval_q, args.ce_words_per_review)
     path = work_path(args, f"{args.name}_cross")
     tokenizer = AutoTokenizer.from_pretrained(path)
     model = AutoModelForSequenceClassification.from_pretrained(path).cuda().eval()
-    cand = np.load(work_path(args, f"{args.name}_ret.npz"))["eval_idx"][:, :args.rerank_k]
+    data = np.load(work_path(args, f"{args.name}_ret.npz"))
+    blocks = [("eval", eval_q, "_ce.npy")]
+    if extra_q:  # validation: also score test queries so joint normalisation matches submission
+        blocks.append(("extra", extra_q, "_ce_extra.npy"))
+    for label, block_q, suffix in blocks:
+        cand = data[f"{label}_idx"][:, :args.rerank_k]
+        scores = cross_scores(tokenizer, model, query_texts(block_q, args.ce_words_per_review),
+                              passages, cand, args)
+        np.save(work_path(args, f"{args.name}{suffix}"), scores)
+
+
+def cross_scores(tokenizer, model, queries, passages, cand, args):
     scores = np.zeros(cand.shape, dtype=np.float32)
     pairs = [(q, j) for q in range(len(queries)) for j in range(args.rerank_k)]
     started = time.time()
@@ -279,7 +298,7 @@ def rerank(args):
                 scores[q, j] = v
             if (start // args.ce_infer_batch) % 500 == 0:
                 print(f"rerank {start:,}/{len(pairs):,} {time.time() - started:.0f}s", flush=True)
-    np.save(work_path(args, f"{args.name}_ce.npy"), scores)
+    return scores
 
 
 # ----------------------------------------------------------------------------- final ranking
@@ -306,49 +325,110 @@ def column_normalise(idx_blocks, score_blocks, temperature: float):
     return out
 
 
+def log_softmax_rows(x):
+    x = x - x.max(axis=1, keepdims=True)
+    return x - np.log(np.exp(x).sum(axis=1, keepdims=True))
+
+
+def combined_scores(args, tau, w):
+    """Dual-softmax log-probabilities for every query block (eval first, then extra)."""
+    data = np.load(work_path(args, f"{args.name}_ret.npz"))
+    k = args.rerank_k
+    blocks_i = [data["eval_idx"][:, :k]]
+    blocks_s = [data["eval_score"][:, :k].astype(np.float64)]
+    if "extra_idx" in data:  # validation: normalise jointly with test queries, as at submission time
+        blocks_i.append(data["extra_idx"][:, :k])
+        blocks_s.append(data["extra_score"][:, :k].astype(np.float64))
+    ce_path = work_path(args, f"{args.name}_ce.npy")
+    if args.ce_weight > 0 and ce_path.exists():
+        blocks_s[0] = blocks_s[0] + args.ce_weight * args.row_temperature * np.load(ce_path)[:, :k]
+        extra_ce = work_path(args, f"{args.name}_ce_extra.npy")
+        if len(blocks_s) > 1 and extra_ce.exists():
+            blocks_s[1] = blocks_s[1] + args.ce_weight * args.row_temperature * np.load(extra_ce)[:, :k]
+    cols = column_normalise(blocks_i, blocks_s, tau) if tau > 0 else [np.zeros_like(s) for s in blocks_s]
+    scores = [log_softmax_rows(s / args.row_temperature) + w * c for s, c in zip(blocks_s, cols)]
+    return blocks_i, scores
+
+
+def greedy_assign(blocks_i, scores, penalty):
+    """One-to-one matching heuristic: confident (query, product) pairs claim the product;
+    the product is then pushed down for every other query by `penalty` (log-prob units)."""
+    idx = np.concatenate(blocks_i)
+    s = np.concatenate(scores)
+    best = idx[np.arange(len(idx)), s.argmax(axis=1)]
+    owner = np.full(idx.max() + 1, -1)
+    for q in np.argsort(-s.max(axis=1), kind="stable"):
+        if owner[best[q]] < 0:
+            owner[best[q]] = q
+    claimed = owner[idx]
+    adjusted = s - penalty * ((claimed >= 0) & (claimed != np.arange(len(idx))[:, None]))
+    out, offset = [], 0
+    for block in blocks_i:
+        out.append(adjusted[offset:offset + len(block)])
+        offset += len(block)
+    return out
+
+
+def rank(blocks_i, scores):
+    order = np.argsort(-scores[0], axis=1, kind="stable")
+    return np.take_along_axis(blocks_i[0], order, axis=1)
+
+
 def final(args):
     catalog, train, test = load_data(args.data_dir)
     _, eval_q, _ = split_queries(train, test, args.split)
-    data = np.load(work_path(args, f"{args.name}_ret.npz"))
-    idx, score = data["eval_idx"], data["eval_score"]
-    blocks_i, blocks_s = [idx], [score]
-    if "extra_idx" in data:  # validation: normalise jointly with test queries, as at submission time
-        blocks_i.append(data["extra_idx"])
-        blocks_s.append(data["extra_score"])
-    k = args.rerank_k
-    ce_path = work_path(args, f"{args.name}_ce.npy")
-    ce = np.load(ce_path) if ce_path.exists() and args.ce_weight > 0 else None
     index = {item["item_id"]: n for n, item in enumerate(catalog)}
     gold = np.array([index[q["item_id"]] for q in eval_q]) if "item_id" in eval_q[0] else None
 
     def evaluate(rank_idx):
         return float((rank_idx[:, :10] == gold[:, None]).any(1).mean())
 
-    combos = []
+    chosen = None
     for tau in args.col_temperatures:
-        col = column_normalise(blocks_i, blocks_s, tau)[0] if tau > 0 else np.zeros_like(score)
         for w in args.col_weights:
-            base = score / args.row_temperature + w * col
-            final_score = base[:, :k].copy()
-            if ce is not None:
-                final_score += args.ce_weight * ce
-            order = np.argsort(-final_score, axis=1, kind="stable")
-            ranked = np.take_along_axis(idx[:, :k], order, axis=1)
-            combos.append((tau, w, ranked))
-            if gold is not None:
-                print(f"col_tau={tau} col_w={w} ce_w={args.ce_weight if ce is not None else 0} "
-                      f"R@10={evaluate(ranked):.5f}", flush=True)
+            blocks_i, scores = combined_scores(args, tau, w)
+            for penalty in args.assign_penalties:
+                adjusted = greedy_assign(blocks_i, scores, penalty) if penalty > 0 else scores
+                ranked = rank(blocks_i, adjusted)
+                chosen = chosen if chosen is not None else ranked
+                if gold is not None:
+                    print(f"col_tau={tau} col_w={w} assign_penalty={penalty} ce_w={args.ce_weight} "
+                          f"R@1={float((ranked[:, 0] == gold).mean()):.5f} R@10={evaluate(ranked):.5f}",
+                          flush=True)
     if gold is not None:
-        print(f"bi-encoder only R@10={evaluate(idx):.5f}", flush=True)
         return
-    tau, w, ranked = combos[0]
     item_ids = [item["item_id"] for item in catalog]
-    dr.write_submission(eval_q, [[item_ids[i] for i in row[:10]] for row in ranked], args.output)
+    dr.write_submission(eval_q, [[item_ids[i] for i in row[:10]] for row in chosen], args.output)
+
+
+def pseudo(args):
+    """Self-training labels: unlabeled queries whose best product is confident and unclaimed."""
+    catalog, train, test = load_data(args.data_dir)
+    _, eval_q, extra_q = split_queries(train, test, args.split)
+    blocks_i, scores = combined_scores(args, args.col_temperatures[0], args.col_weights[0])
+    queries = [*eval_q, *extra_q]
+    idx, s = np.concatenate(blocks_i), np.concatenate(scores)
+    prob = np.exp(log_softmax_rows(s))
+    best = prob.argmax(axis=1)
+    conf = prob[np.arange(len(prob)), best]
+    owner = {}
+    for q in np.argsort(-conf, kind="stable"):
+        item = int(idx[q, best[q]])
+        if conf[q] >= args.pseudo_threshold and item not in owner:
+            owner[item] = int(q)
+    labels = {queries[q]["query_id"]: item for item, q in owner.items()}
+    index = {item["item_id"]: n for n, item in enumerate(catalog)}
+    checked = [(index[queries[q]["item_id"]] == item) for item, q in owner.items() if "item_id" in queries[q]]
+    if checked:  # validation only: precision on held-out queries, never used for training
+        print(f"pseudo-label precision on validation queries: {np.mean(checked):.4f} ({len(checked)})", flush=True)
+    work_path(args, f"{args.name}_pseudo.json").write_text(json.dumps(labels))
+    print(f"Pseudo-labels: {len(labels):,} of {len(queries):,} unlabeled queries "
+          f"(threshold {args.pseudo_threshold})", flush=True)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("stage", choices=("encoder", "retrieve", "mine", "cross", "rerank", "final"))
+    p.add_argument("stage", choices=("encoder", "retrieve", "mine", "cross", "rerank", "final", "pseudo"))
     p.add_argument("--split", choices=("val", "full"), default="val")
     p.add_argument("--name", default="enc")
     p.add_argument("--data-dir", type=Path, default=Path("data"))
@@ -380,10 +460,13 @@ def main():
     p.add_argument("--col-temperatures", type=float, nargs="+", default=[0.02])
     p.add_argument("--col-weights", type=float, nargs="+", default=[1.0])
     p.add_argument("--ce-weight", type=float, default=0.0)
+    p.add_argument("--assign-penalties", type=float, nargs="+", default=[0.0])
+    p.add_argument("--pseudo", default=None)
+    p.add_argument("--pseudo-threshold", type=float, default=0.9)
     args = p.parse_args()
     dr.seed_everything(args.seed)
     {"encoder": train_encoder, "retrieve": retrieve, "mine": mine, "cross": train_cross,
-     "rerank": rerank, "final": final}[args.stage](args)
+     "rerank": rerank, "final": final, "pseudo": pseudo}[args.stage](args)
 
 
 if __name__ == "__main__":
