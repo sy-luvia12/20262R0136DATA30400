@@ -1,0 +1,14 @@
+# Course data is provided separately and must not be pushed to GitHub.
+data/
+
+# Generated outputs and local environments
+*_final.csv
+__pycache__/
+.venv/
+models/
+outputs/
+*.pt
+*.safetensors
+
+# Keep the supplied assignment brief local
+/final_project.pdf

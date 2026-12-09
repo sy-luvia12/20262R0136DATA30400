@@ -1,0 +1,2 @@
+# PyTorch and CUDA are provided by the SageMaker conda_pytorch environment.
+transformers==4.51.3
