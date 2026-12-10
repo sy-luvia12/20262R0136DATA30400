@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import time
 from pathlib import Path
@@ -118,11 +119,27 @@ def train_encoder(args):
         optimizer, lambda s: min((s + 1) / warmup, max(0.0, (total - s) / max(1, total - warmup))))
     rng = random.Random(args.seed)
     step, started = 0, time.time()
+    ckpt_path = work_path(args, f"{args.name}_ckpt.pt")
+    resume = torch.load(ckpt_path, weights_only=False) if args.ckpt_every and ckpt_path.exists() else None
+    if resume:  # continue an interrupted run from its last checkpoint with the same data order
+        model.load_state_dict(resume["model"])
+        optimizer.load_state_dict(resume["optimizer"])
+        scheduler.load_state_dict(resume["scheduler"])
+        torch.set_rng_state(resume["torch_rng"])
+        torch.cuda.set_rng_state(resume["cuda_rng"])
+        step = resume["step"]
+        print(f"Resumed from step {step}", flush=True)
     for epoch in range(args.epochs):
-        order = list(range(len(queries)))
-        rng.shuffle(order)
+        if resume and epoch < resume["epoch"]:
+            continue
+        if resume and epoch == resume["epoch"]:
+            order, first = resume["order"], resume["start"]
+            rng.setstate(resume["py_rng"])
+        else:
+            order, first = list(range(len(queries))), 0
+            rng.shuffle(order)
         running = 0.0
-        for start in range(0, steps_per_epoch * args.batch_size, args.batch_size):
+        for start in range(first, steps_per_epoch * args.batch_size, args.batch_size):
             batch = order[start:start + args.batch_size]
             items = [gold[i] for i in batch]
             if negatives is not None:
@@ -171,10 +188,19 @@ def train_encoder(args):
                 print(f"epoch {epoch + 1} step {step}/{total} loss {running / 100:.4f} "
                       f"{time.time() - started:.0f}s", flush=True)
                 running = 0.0
+            if args.ckpt_every and step % args.ckpt_every == 0 and step < total:
+                torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                            "scheduler": scheduler.state_dict(), "torch_rng": torch.get_rng_state(),
+                            "cuda_rng": torch.cuda.get_rng_state(), "py_rng": rng.getstate(),
+                            "step": step, "epoch": epoch, "order": order,
+                            "start": start + args.batch_size}, str(ckpt_path) + ".tmp")
+                os.replace(str(ckpt_path) + ".tmp", ckpt_path)
     out = work_path(args, args.name)
     model.save_pretrained(out)
     tokenizer.save_pretrained(out)
     print(f"Saved encoder to {out}", flush=True)
+    if ckpt_path.exists():
+        ckpt_path.unlink()
 
 
 def retrieve(args):
@@ -576,6 +602,7 @@ def main():
     p.add_argument("--submit-extra", type=Path, default=None)
     p.add_argument("--twin-test", action="store_true")
     p.add_argument("--base-model", default=None)
+    p.add_argument("--ckpt-every", type=int, default=300)
     p.add_argument("--base-revision", default=None)
     p.add_argument("--twin-betas", type=float, nargs="+", default=[1.0])
     p.add_argument("--twin-temps", type=float, nargs="+", default=[0.02])
