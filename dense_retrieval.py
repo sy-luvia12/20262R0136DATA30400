@@ -21,8 +21,11 @@ from bm25_baseline import BM25Index, product_text as bm25_product_text, query_te
 
 SEED = 42
 TOP_K = 10
-MODEL_NAME = "intfloat/e5-base-v2"
-MODEL_REVISION = "f52bf8ec8c7124536f0efb74aca902b2995e5bcd"
+# E5 v1 (Wang et al., 2022, arXiv:2212.03533): pre-trained on CCPairs (Reddit, StackExchange, Wikipedia,
+# S2ORC, Common Crawl, news) and fine-tuned on MS-MARCO, NQ and NLI, with no Amazon data.
+# The v2 checkpoints are not allowed: their training data is not documented.
+MODEL_NAME = "intfloat/e5-base"
+MODEL_REVISION = "b533fe4636f4a2507c08ddab40644d20b0006d6a"
 WORD_RE = re.compile(r"\S+")
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 VIDEO_RE = re.compile(r"\[\[VIDEOID:[^\]]+\]\]", flags=re.IGNORECASE)

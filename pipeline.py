@@ -1,7 +1,7 @@
 """Final retrieval pipeline for the DATA304 project (GPU required).
 
 Stages (each writes its result under --work-dir so later stages can be re-run alone):
-  encoder   fine-tune E5-base-v2 as a dual encoder (in-batch + mined hard negatives)
+  encoder   fine-tune E5 (v1) as a dual encoder (in-batch + mined hard negatives)
   retrieve  encode catalog and queries; save top-K candidates and cosine scores
   mine      turn retrieved training candidates into hard-negative lists
   cross     fine-tune a cross-encoder reranker with a listwise loss on hard negatives
@@ -651,7 +651,7 @@ def main():
                    help="cosine level of the 'no twin' option; negative disables it")
     args = p.parse_args()
     global MODEL_NAME, MODEL_REVISION
-    if args.base_model:  # e.g. intfloat/e5-large-v2, pinned to a commit for reproducibility
+    if args.base_model:  # e.g. intfloat/e5-large, pinned to a commit for reproducibility
         MODEL_NAME, MODEL_REVISION = args.base_model, args.base_revision
     dr.seed_everything(args.seed)
     {"encoder": train_encoder, "retrieve": retrieve, "mine": mine, "cross": train_cross,

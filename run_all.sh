@@ -1,49 +1,79 @@
 #!/bin/bash
 # Reproduce the final submission end to end on one CUDA GPU (SageMaker ml.g6.2xlarge, L4 24 GB).
-# Every stage is seeded (random, numpy, torch, cuda). Total time is about 6-7 hours with e5-base-v2.
+# Every stage is seeded (random, numpy, torch, cuda). Total time is about 12 hours.
 #
 #   ./run_all.sh                      # writes outputs/2025320513_final.csv
 #   WORK=/tmp/work ./run_all.sh       # keep intermediate files elsewhere
+#   START=5 ./run_all.sh              # resume from stage 5 (earlier outputs must exist in WORK)
 #
+# Pretrained models: intfloat/e5-base and intfloat/e5-large (E5 v1, arXiv:2212.03533), pinned
+# revisions. Their training data (CCPairs; MS-MARCO, NQ, NLI) is documented and has no Amazon data.
 # Only the course data in data/ is used. Test reviews are used without labels: as queries,
 # for joint (column) normalisation, and for confident self-training pseudo-labels.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-WORK=${WORK:-/home/ec2-user/SageMaker/work}
+WORK=${WORK:-/home/ec2-user/SageMaker/work_v1}
 OUT=${OUT:-outputs/2025320513_final.csv}
-BASE=${BASE:-}   # e.g. "--base-model intfloat/e5-large-v2 --base-revision f169b11e22de13617baa190a028a32f3493550b6"
+START=${START:-1}
+LARGE="--base-model intfloat/e5-large --base-revision 4dc6d853a804b9c8886ede6dda8a073b7dc08a81"
 P="python pipeline.py --work-dir $WORK"
+T="python tune_meta.py"
+META="--gammas 4 4 4 0 0"           # metadata twin: review-year, helpful-vote, verified-share gaps
 mkdir -p outputs logs "$WORK/val" "$WORK/full"
+stage() { [ "$1" -ge "$START" ]; }
 
-# 1. First encoder: E5 + in-batch symmetric InfoNCE, trained on 16,000 training sets (4,000 held out).
-$P encoder  --split val --name r1 $BASE                  > logs/r1_encoder.log 2>&1
+# 1. First encoder (E5-base): in-batch symmetric InfoNCE on 16,000 training sets (4,000 held out);
+#    its retrieval gives hard negatives.
+if stage 1; then
+$P encoder  --split val --name r1                        > logs/r1_encoder.log 2>&1
 $P retrieve --split val --name r1                        > logs/r1_retrieve.log 2>&1
 $P mine     --split val --name r1                        > logs/r1_mine.log 2>&1
+python make_full_neg.py --ret "$WORK/val/r1_ret.npz" --mined "$WORK/val/r1_neg.json" \
+            --out "$WORK/full/r1all_neg.json"            > logs/r1_fullneg.log 2>&1
+fi
 
-# 2. Main encoder: hard negatives mined by r1 + review-set pair loss (3 vs 2 reviews of one product).
-$P encoder  --split val --name r3 $BASE --pair-weight 0.5 --negatives "$WORK/val/r1_neg.json" > logs/r3_encoder.log 2>&1
+# 2. E5-base with hard negatives + review-set pair loss; confident predictions on unlabeled
+#    (held-out + test) review sets become pseudo-labels (self-training).
+if stage 2; then
+$P encoder  --split val --name r3 --pair-weight 0.5 --negatives "$WORK/val/r1_neg.json" > logs/r3_encoder.log 2>&1
 $P retrieve --split val --name r3                        > logs/r3_retrieve.log 2>&1
 $P final    --split val --name r3 --rerank-k 100 --col-temperatures 0.05 --col-weights 1 > logs/r3_final.log 2>&1
-
-# 3. Self-training: confident top-1 predictions on unlabeled (held-out + test) review sets.
 $P pseudo   --split val --name r3 --rerank-k 100 --col-temperatures 0.05 --col-weights 1 --pseudo-threshold 0.8 > logs/r3_pseudo.log 2>&1
-$P encoder  --split val --name r4 $BASE --pair-weight 0.5 --negatives "$WORK/val/r1_neg.json" \
-            --pseudo "$WORK/val/r3_pseudo.json"          > logs/r4_encoder.log 2>&1
-$P retrieve --split val --name r4                        > logs/r4_retrieve.log 2>&1
-$P final    --split val --name r4 --rerank-k 100 --col-temperatures 0 0.05 0.1 --col-weights 1 > logs/r4_final.log 2>&1
+fi
 
-# 4. Twin evidence: similarity of each test review set to the 20,000 labeled training review sets.
-$P twin     --split val --name r4 --twin-betas 0.2 --twin-temps 0.01 > logs/r4_twin_val.log 2>&1
-$P twin     --split val --name r4 --twin-test --twin-betas 0.2 --twin-temps 0.01 > logs/r4_twin_test.log 2>&1
-
-# 5. Cross-encoder (learning-to-rank, listwise over 1 positive + 7 mined negatives), then rerank top 30.
+# 3. Cross-encoder (E5-base, listwise learning-to-rank over 1 positive + 7 mined negatives).
+if stage 3; then
 $P mine     --split val --name r3                        > logs/r3_mine.log 2>&1
 $P cross    --split val --name r3                        > logs/r3_cross.log 2>&1
-ln -sfn "$WORK/val/r3_cross" "$WORK/full/r4tw_cross"
-$P rerank   --split full --name r4tw --rerank-k 30       > logs/r4tw_rerank.log 2>&1
+fi
 
-# 6. Final ranking: row softmax + column (dual-softmax) normalisation over all test queries.
-$P final    --split full --name r4tw --rerank-k 30 --col-temperatures 0.05 --col-weights 1 \
-            --ce-weight 1 --output "$OUT"                > logs/final.log 2>&1
+# 4. E5-large dual encoder A: 16,000 labeled sets + pseudo-labels (4,000 held out for tuning).
+if stage 4; then
+$P encoder  --split val --name r5 $LARGE --pair-weight 0.5 --negatives "$WORK/val/r1_neg.json" \
+            --pseudo "$WORK/val/r3_pseudo.json"          > logs/r5_encoder.log 2>&1
+$P twin     --split val --name r5 --twin-dump "$WORK/val/r5_twdump_val.npz" > logs/r5_dump_val.log 2>&1
+$P twin     --split val --name r5 --twin-test --twin-dump "$WORK/full/r5_twdump_test.npz" > logs/r5_dump_test.log 2>&1
+$T val --dump "$WORK/val/r5_twdump_val.npz" $META        > logs/r5_meta_val.log 2>&1
+fi
+
+# 5. E5-large dual encoder B: all 20,000 labeled sets + pseudo-labels.
+if stage 5; then
+$P encoder  --split full --name r7 $LARGE --pair-weight 0.5 --negatives "$WORK/full/r1all_neg.json" \
+            --pseudo "$WORK/val/r3_pseudo.json"          > logs/r7_encoder.log 2>&1
+$P twin     --split full --name r7 --twin-dump "$WORK/full/r7_twdump_test.npz" > logs/r7_dump_test.log 2>&1
+fi
+
+# 6. Final ranking: product similarity + metadata-aware twin evidence (similar labeled review sets),
+#    blend of encoders A and B, column (dual-softmax) normalisation over all test queries,
+#    cross-encoder rerank of the top 30.
+if stage 6; then
+$T test --dump "$WORK/full/r5_twdump_test.npz" --dump2 "$WORK/full/r7_twdump_test.npz" --w2 0.5 $META \
+        --k 30 --ret-out "$WORK/full/fin_ret.npz" --output outputs/final_noce.csv > logs/final.log 2>&1
+ln -sfn "$WORK/val/r3_cross" "$WORK/full/fin_cross"
+$P rerank   --split full --name fin --rerank-k 30        >> logs/final.log 2>&1
+$T test --dump "$WORK/full/r5_twdump_test.npz" --dump2 "$WORK/full/r7_twdump_test.npz" --w2 0.5 $META \
+        --k 30 --ce-ret "$WORK/full/fin_ret.npz" --ce "$WORK/full/fin_ce.npy" --ce-weight 1 \
+        --output "$OUT"                                  >> logs/final.log 2>&1
 python check_submission.py "$OUT"
+fi
