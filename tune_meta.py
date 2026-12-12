@@ -1,0 +1,219 @@
+"""CPU tuning of review-metadata penalties for twin matching (no GPU needed).
+
+Input: similarity dumps written by `pipeline.py twin --twin-dump` (top-512 labeled review sets
+and top-K products per query, with cosine scores). The twin evidence for a query is
+
+    softmax_t( cos(q, t) / temp - sum_f gamma_f * |meta_f(q) - meta_f(t)| ) * beta
+
+added to each labeled set's product. meta_f are per-review-set means of review time, log helpful
+votes, verified-purchase share, log review length and rating; reviews of one product agree on
+them (half-split correlations 0.92, 0.86, 0.69, 0.60, 0.34 on the training sets).
+
+  python tune_meta.py val  --dump work/val/r5_twdump_val.npz            # grid search, prints R@10
+  python tune_meta.py test --dump work/full/r5_twdump_test.npz --gammas ... --output out.csv
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import random
+from pathlib import Path
+
+import numpy as np
+
+SEED = 42
+FEATURES = ("year", "votes", "verified", "length", "rating")
+
+
+def load_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def make_split(train, fraction, seed):  # same as dense_retrieval.make_split
+    indices = list(range(len(train)))
+    random.Random(seed).shuffle(indices)
+    n_valid = max(1, int(len(indices) * fraction))
+    return indices[n_valid:], indices[:n_valid]
+
+
+def meta(reviews):
+    return np.array([
+        np.mean([r["timestamp"] for r in reviews]) / 1000 / 86400 / 365.25,
+        np.mean([np.log1p(r["helpful_vote"]) for r in reviews]),
+        np.mean([float(r["verified_purchase"]) for r in reviews]),
+        np.mean([np.log1p(len(r["text"] or "")) for r in reviews]),
+        np.mean([r["rating"] for r in reviews]),
+    ])
+
+
+def build_meta(mode, data_dir: Path):
+    """Metadata in the same order as the queries and labeled sets inside pipeline.twin."""
+    train = load_json(data_dir / "train_gold.json")
+    if mode == "test":
+        test = load_json(data_dir / "test_queries.json")
+        return (np.array([meta(q["reviews"]) for q in test]),
+                np.array([meta(q["reviews"]) for q in train]), [q["query_id"] for q in test])
+    train_idx, valid_idx = make_split(train, 0.2, SEED)
+    eval_q = [train[i] for i in valid_idx]
+    twinned = set(random.Random(SEED).sample(range(len(eval_q)), len(eval_q) // 2))
+    q_meta = np.array([meta(q["reviews"][:3]) for q in eval_q])
+    t_meta = [meta(train[i]["reviews"]) for i in train_idx]
+    t_meta += [meta(eval_q[n]["reviews"][3:5]) for n in sorted(twinned)]
+    return q_meta, np.array(t_meta), [q["query_id"] for q in eval_q]
+
+
+def twin_scores(d, q_meta, t_meta, beta, temp, gammas):
+    """Product scores over the union of top-K products and twin products, as (idx, score)."""
+    logits = d["tw_cos"].astype(np.float64) / temp
+    diff = np.abs(q_meta[:, None, :] - t_meta[d["tw_idx"]])  # (Q, 512, F)
+    logits -= diff @ np.asarray(gammas, dtype=np.float64)
+    logits -= logits.max(1, keepdims=True)
+    prob = np.exp(logits)
+    prob /= prob.sum(1, keepdims=True)
+    tw_item = d["item_of_t"][d["tw_idx"]]
+    p_idx, p_s = d["p_idx"], d["p_score"].astype(np.float64)
+    floor = p_s[:, -1:]  # products outside the dumped top-K: use the K-th cosine as their base
+    idx = np.concatenate([p_idx, tw_item], 1)
+    base = np.concatenate([p_s, np.repeat(floor, tw_item.shape[1], 1)], 1)
+    add = np.concatenate([np.zeros_like(p_s), prob * beta], 1)
+    out_i, out_s = [], []
+    for q in range(len(idx)):  # merge duplicates: base = max, twin mass summed
+        u, inv = np.unique(idx[q], return_inverse=True)
+        b = np.full(len(u), -np.inf); np.maximum.at(b, inv, base[q])
+        a = np.zeros(len(u)); np.add.at(a, inv, add[q])
+        s = b + a
+        top = np.argsort(-s, kind="stable")[:100]
+        out_i.append(u[top]); out_s.append(s[top])
+    return np.array(out_i), np.array(out_s)
+
+
+def column_normalise(idx, s, tau):
+    s = s / tau
+    flat_i, flat_s = idx.ravel(), s.ravel()
+    n = idx.max() + 1
+    col_max = np.full(n, -np.inf); np.maximum.at(col_max, flat_i, flat_s)
+    col_sum = np.zeros(n); np.add.at(col_sum, flat_i, np.exp(flat_s - col_max[flat_i]))
+    return (flat_s - col_max[flat_i] - np.log(col_sum[flat_i])).reshape(idx.shape)
+
+
+def log_softmax_rows(x):
+    x = x - x.max(1, keepdims=True)
+    return x - np.log(np.exp(x).sum(1, keepdims=True))
+
+
+def final_scores(idx, s, row_t=0.02, col_tau=0.05, col_w=1.0):
+    score = log_softmax_rows(s / row_t)
+    if col_tau > 0:
+        score = score + col_w * column_normalise(idx, s, col_tau)
+    return score
+
+
+def final_rank(idx, s, row_t=0.02, col_tau=0.05, col_w=1.0):
+    order = np.argsort(-final_scores(idx, s, row_t, col_tau, col_w), 1, kind="stable")
+    return np.take_along_axis(idx, order, 1)
+
+
+def pseudo_labels(qids, idx, score, threshold):
+    """Confident, unclaimed top-1 products (same rule as pipeline.pseudo)."""
+    prob = np.exp(log_softmax_rows(score))
+    best = prob.argmax(1)
+    conf = prob[np.arange(len(prob)), best]
+    owner = {}
+    for q in np.argsort(-conf, kind="stable"):
+        item = int(idx[q, best[q]])
+        if conf[q] >= threshold and item not in owner:
+            owner[item] = int(q)
+    return {qids[q]: item for item, q in owner.items()}
+
+
+def recall(ranked, gold, mask=None):
+    hit = (ranked[:, :10] == gold[:, None]).any(1)
+    return hit.mean(), (hit[mask].mean() if mask is not None else None), (hit[~mask].mean() if mask is not None else None)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=("val", "test"))
+    ap.add_argument("--dump", type=Path, required=True)
+    ap.add_argument("--data-dir", type=Path, default=Path("data"))
+    ap.add_argument("--beta", type=float, default=0.2)
+    ap.add_argument("--temp", type=float, default=0.02)
+    ap.add_argument("--gammas", type=float, nargs=len(FEATURES), default=[4, 0, 0, 0, 0])
+    ap.add_argument("--search", action="store_true", help="coordinate search over gammas (val)")
+    ap.add_argument("--output", type=Path)
+    ap.add_argument("--k", type=int, default=100, help="candidates per query kept for the final ranking")
+    ap.add_argument("--ce-ret", type=Path, help="candidate file the cross-encoder scores belong to")
+    ap.add_argument("--ce", type=Path, help="cross-encoder scores (pipeline.py rerank output)")
+    ap.add_argument("--ce-weight", type=float, default=0.0)
+    ap.add_argument("--pseudo-out", type=Path, help="write self-training labels for confident test queries")
+    ap.add_argument("--pseudo-threshold", type=float, default=0.8)
+    args = ap.parse_args()
+    d = dict(np.load(args.dump))
+    q_meta, t_meta, qids = build_meta(args.mode, args.data_dir)
+    assert len(t_meta) == len(d["item_of_t"]) and len(q_meta) == len(d["qid"])
+    assert list(d["qid"]) == qids
+    if args.mode == "val":
+        gold, mask = d["gold"], d["mask"].astype(bool)
+
+        def ev(beta, temp, gammas, col=False):
+            i, s = twin_scores(d, q_meta, t_meta, beta, temp, gammas)
+            ranked = final_rank(i, s, col_tau=0.05 if col else 0) if col else i
+            return recall(ranked, gold, mask)
+
+        g = list(args.gammas)
+        print("start", g, ev(args.beta, args.temp, g), flush=True)
+        if args.search:
+            steps = {0: [0, 2, 4, 6, 8, 12], 1: [0, 1, 2, 4, 8], 2: [0, 1, 2, 4, 8], 3: [0, 1, 2, 4, 8], 4: [0, 0.5, 1, 2, 4]}
+            best = ev(args.beta, args.temp, g)[0]
+            for _ in range(2):
+                for f, vals in steps.items():
+                    for v in vals:
+                        trial = g.copy(); trial[f] = v
+                        r = ev(args.beta, args.temp, trial)
+                        print(FEATURES[f], v, [round(float(x), 5) for x in r], flush=True)
+                        if r[0] > best:
+                            best, g = r[0], trial
+                print("best", g, best, flush=True)
+            for beta in (0.15, 0.2, 0.3):
+                for temp in (0.015, 0.02, 0.03):
+                    print("beta", beta, "temp", temp, [round(float(x), 5) for x in ev(beta, temp, g)], flush=True)
+        return
+    i, s = twin_scores(d, q_meta, t_meta, args.beta, args.temp, args.gammas)
+    i, s = i[:, :args.k], s[:, :args.k]
+    if args.ce_weight > 0:
+        # reuse cross-encoder scores of earlier candidates: same (query, product) pairs keep their
+        # score; pairs the cross-encoder never saw get that query's lowest score
+        old_i = np.load(args.ce_ret)["eval_idx"]
+        ce = np.load(args.ce)
+        old_i = old_i[:, :ce.shape[1]]
+        add = np.empty_like(s)
+        missing = 0
+        for q in range(len(i)):
+            lookup = dict(zip(old_i[q].tolist(), ce[q].tolist()))
+            low = float(ce[q].min())
+            row = [lookup.get(int(j)) for j in i[q]]
+            missing += sum(v is None for v in row)
+            add[q] = [low if v is None else v for v in row]
+        print(f"cross-encoder scores missing for {missing / i.size:.2%} of pairs", flush=True)
+        s = s + args.ce_weight * 0.02 * add
+    ranked = final_rank(i, s)
+    if args.pseudo_out:
+        labels = pseudo_labels(qids, i, final_scores(i, s), args.pseudo_threshold)
+        args.pseudo_out.write_text(json.dumps(labels))
+        print(f"Pseudo-labels: {len(labels):,} of {len(qids):,} test queries (threshold {args.pseudo_threshold})")
+    catalog = load_json(args.data_dir / "catalog.json")
+    ids = [item["item_id"] for item in catalog]
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["query_id"] + [f"item_id_{r}" for r in range(1, 11)])
+        for qid, row in zip(qids, ranked):
+            w.writerow([qid] + [ids[j] for j in row[:10]])
+    print(f"Saved {len(qids):,} rows to {args.output}")
+
+
+if __name__ == "__main__":
+    main()
