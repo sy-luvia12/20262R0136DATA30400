@@ -92,6 +92,24 @@ def twin_scores(d, q_meta, t_meta, beta, temp, gammas, col_w=0.0):
     return np.array(out_i), np.array(out_s)
 
 
+def absent_twin_penalty(d, idx, s, delta, top_m):
+    """Subtract delta from labeled products whose own labeled review set is not among the query's
+    top_m most similar labeled sets: if such a product were the answer, its set should look like the
+    query (each labeled product has exactly one labeled review set)."""
+    if delta <= 0:
+        return s
+    labeled = np.zeros(int(max(idx.max(), d["item_of_t"].max())) + 1, dtype=bool)
+    labeled[d["item_of_t"]] = True
+    tw_item = d["item_of_t"][d["tw_idx"][:, :top_m]]
+    s = s.copy()
+    for q in range(len(idx)):
+        near = set(tw_item[q].tolist())
+        for k, j in enumerate(idx[q].tolist()):
+            if labeled[j] and j not in near:
+                s[q, k] -= delta
+    return s
+
+
 def blend(a, b, w):
     """(1-w)*a + w*b over the union of two candidate lists; a product missing from one list
     gets that list's lowest score for the query."""
@@ -171,6 +189,10 @@ def main():
     ap.add_argument("--pseudo-threshold", type=float, default=0.8)
     ap.add_argument("--dump2", type=Path, help="second model's dump to blend with (test mode)")
     ap.add_argument("--w2", type=float, default=0.5, help="weight of --dump2 in the blend")
+    ap.add_argument("--absent-delta", type=float, default=0.0,
+                    help="penalty for labeled products whose labeled set is not near the query")
+    ap.add_argument("--absent-top", type=int, default=50)
+    ap.add_argument("--absent-grid", action="store_true")
     ap.add_argument("--ret-out", type=Path, help="save the candidates as a pipeline.py candidate file (for rerank)")
     args = ap.parse_args()
     d = dict(np.load(args.dump))
@@ -186,6 +208,14 @@ def main():
             return recall(ranked, gold, mask)
 
         g = list(args.gammas)
+        if args.absent_grid:  # validation is biased toward this penalty (held-out golds are never
+            # training products), so only the sign and rough size are informative here
+            i, s = twin_scores(d, q_meta, t_meta, args.beta, args.temp, g)
+            for top_m in (20, 50, 200):
+                for delta in (0, 0.005, 0.01, 0.02, 0.05):
+                    r = recall(final_rank(i, absent_twin_penalty(d, i, s, delta, top_m)), gold, mask)
+                    print("absent top", top_m, "delta", delta, [round(float(x), 5) for x in r], flush=True)
+            return
         if args.col_grid:
             for cw in (0, 0.25, 0.5, 1.0):
                 for beta in (0.2, 0.3):
@@ -211,10 +241,13 @@ def main():
                     print("beta", beta, "temp", temp, [round(float(x), 5) for x in ev(beta, temp, g)], flush=True)
         return
     i, s = twin_scores(d, q_meta, t_meta, args.beta, args.temp, args.gammas, args.twin_col)
+    s = absent_twin_penalty(d, i, s, args.absent_delta, args.absent_top)
     if args.dump2:
         d2 = dict(np.load(args.dump2))
         assert list(d2["qid"]) == qids
-        i, s = blend((i, s), twin_scores(d2, q_meta, t_meta, args.beta, args.temp, args.gammas, args.twin_col), args.w2)
+        i2, s2 = twin_scores(d2, q_meta, t_meta, args.beta, args.temp, args.gammas, args.twin_col)
+        s2 = absent_twin_penalty(d2, i2, s2, args.absent_delta, args.absent_top)
+        i, s = blend((i, s), (i2, s2), args.w2)
     i, s = i[:, :args.k], s[:, :args.k]
     if args.ret_out:
         np.savez(args.ret_out, eval_idx=i.astype(np.int32), eval_score=s.astype(np.float32), eval_qid=np.array(qids))

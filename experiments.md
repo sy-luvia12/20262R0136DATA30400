@@ -254,3 +254,40 @@ over the 4,000 queries:
 Gold within the 50 candidates: 0.8558. Top features by gain: final rank (0.30), final score, cosine gap
 to the best product, fused rank, twin rating/year/vote gaps, BM25 rank, twin mass, column term,
 category agreement. prod_labeled has zero gain (no label shortcut).
+
+**Kaggle check of the stacker (v1 r5 only, no r7/CE):**
+
+| Submission | val R@10 | Kaggle public | train-item share of top-10 |
+|---|---|---|---|
+| hand-tuned (twin + column norm) | 0.6795 | **0.83694** | 0.355 |
+| LambdaRank stacker | 0.75225 | 0.81428 | 0.206 |
+| stacker with per-query relative features (`--relative`) | 0.76075 | not submitted | 0.212 |
+
+The stacker's validation gain does not transfer. In validation the gold product's twin is 2 held-out
+reviews, while every distractor twin is a full 5-review training set the encoder was trained on, so
+"labeled product with a strong twin" usually means a distractor there; on the test set it usually
+means the answer. The stacker learned that and pushes training products out of the top 10.
+
+## 16. Content-only LambdaRank and the absent-twin penalty (v1 r5, CPU)
+
+`content_ltr.py` learns only review-to-product text evidence (dense cosine gap/rank, BM25 gap/rank,
+category classifier agreement, store name, shared numbers and title words). It is trained on the
+untwinned validation queries (5-fold cross-fitted), and its z-scored score is added to the product
+cosine (`p_score += lam * s`) before the unchanged hand-tuned twin/column-norm step.
+
+`tune_meta.py --absent-delta d --absent-top m`: each labeled product has exactly one labeled review
+set; if that set is not among the query's top-m most similar labeled sets, the product is unlikely to
+be the answer, so its score drops by d.
+
+| Variant (v1 r5, no CE) | val R@10 all / twinned / untwinned | Kaggle public |
+|---|---|---|
+| hand-tuned | 0.6795 / 0.756 / 0.603 | 0.83694 |
+| + content LTR, lam 0.02 | 0.6915 / 0.7595 / 0.6235 | 0.83714 |
+| + absent penalty 0.01 (top 50) | 0.6785 / 0.7505 / 0.6065 | **0.83825** |
+| + absent penalty 0.03 (top 50) | — | 0.83805 |
+| + content LTR + absent 0.01 | — | 0.83805 |
+
+Content LTR lam grid on val: 0 → 0.6795, 0.005 → 0.68525, 0.01 → 0.69075, 0.02 → 0.6915,
+0.04 → 0.6875. The validation gain sits on untwinned queries (+0.02), which are only ~a few percent of
+test queries' answers that lack a twin signal, so it barely moves Kaggle. Both changes are within
+±0.0015 of the baseline; r5-only post-processing is close to saturated.
