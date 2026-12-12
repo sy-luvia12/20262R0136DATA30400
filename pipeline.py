@@ -243,6 +243,12 @@ def subset_query(instance, start, end, words_per_review):
     return dr.review_query({"reviews": instance["reviews"][start:end]}, words_per_review)
 
 
+def mean_year(reviews):
+    """Mean review time in years. Reviews of one product cluster in time (median within-set
+    std 0.6 years versus 3.1 years across products), so time separates look-alike products."""
+    return float(np.mean([r["timestamp"] for r in reviews])) / 1000 / 86400 / 365.25
+
+
 def twin(args):
     """Review-to-review matching: a product's score also uses the similarity between the
     evaluation reviews and the labeled training reviews of that product.
@@ -266,53 +272,71 @@ def twin(args):
         labeled_item = [index[q["item_id"]] for q in train]
         twinned = set()
         q_text = query_texts(eval_q, args.words_per_review)
+        q_year = [mean_year(q["reviews"]) for q in eval_q]
+        t_year = [mean_year(q["reviews"]) for q in train]
     elif args.split == "val":
         twinned = set(random.Random(args.seed).sample(range(len(eval_q)), len(eval_q) // 2))
         q_text = [subset_query(q, 0, 3, args.words_per_review) for q in eval_q]
+        q_year = [mean_year(q["reviews"][:3]) for q in eval_q]
+        t_year = [mean_year(q["reviews"]) for q in train_q]
         for n in sorted(twinned):
             labeled_text.append(subset_query(eval_q[n], 3, 5, args.words_per_review))
             labeled_item.append(index[eval_q[n]["item_id"]])
+            t_year.append(mean_year(eval_q[n]["reviews"][3:5]))
     else:
         twinned = set()
         q_text = query_texts(eval_q, args.words_per_review)
+        q_year = [mean_year(q["reviews"]) for q in eval_q]
+        t_year = [mean_year(q["reviews"]) for q in train_q]
     Q = embed(q_text, "query: ", tokenizer, model, args.max_query_length)
     T = embed(labeled_text, "query: ", tokenizer, model, args.max_query_length)
     item_of_t = torch.as_tensor(labeled_item, device="cuda")
+    QY = torch.as_tensor(q_year, device="cuda", dtype=torch.float32)
+    TY = torch.as_tensor(t_year, device="cuda", dtype=torch.float32)
     gold = (torch.as_tensor([index[q["item_id"]] for q in eval_q], device="cuda")
             if "item_id" in eval_q[0] else None)
     mask = torch.as_tensor([n in twinned for n in range(len(eval_q))], device="cuda")
 
-    def scored(beta, temp, start, end):
+    def scored(beta, temp, gamma, null, start, end):
         s = (Q[start:end] @ P.T).float()
-        # relative evidence: how strongly one labeled review set stands out among all of them
-        tw = torch.softmax((Q[start:end] @ T.T).float() / temp, dim=1) * beta
+        # relative evidence: how strongly one labeled review set stands out among all of them,
+        # discounted by the gap in review time; a "no twin" option (logit `null`) absorbs the
+        # mass when no labeled review set matches well
+        logits = (Q[start:end] @ T.T).float() / temp
+        if gamma > 0:
+            logits -= gamma * (QY[start:end, None] - TY[None, :]).abs()
+        if null is not None:
+            logits = torch.cat([logits, torch.full_like(logits[:, :1], null / temp)], dim=1)
+        tw = torch.softmax(logits, dim=1)[:, :T.shape[0]] * beta
         s.index_add_(1, item_of_t, tw)  # each product has at most one labeled review set here
         return s
 
-    grid = [(b, m) for b in args.twin_betas for m in args.twin_temps]
+    nulls = [None if v < 0 else v for v in args.twin_nulls]
+    grid = [(b, m, g, z) for b in args.twin_betas for m in args.twin_temps
+            for g in args.twin_gammas for z in nulls]
     if gold is not None:
-        for beta, temp in grid:
+        for beta, temp, gamma, null in grid:
             hits = []
             for start in range(0, len(eval_q), 1024):
-                top = torch.topk(scored(beta, temp, start, start + 1024), 10, dim=1).indices
+                top = torch.topk(scored(beta, temp, gamma, null, start, start + 1024), 10, dim=1).indices
                 hits.append((top == gold[start:start + 1024, None]).any(1))
             hits = torch.cat(hits)
-            print(f"twin beta={beta} temp={temp} R@10 all={hits.float().mean():.5f} "
+            print(f"twin beta={beta} temp={temp} gamma={gamma} null={null} R@10 all={hits.float().mean():.5f} "
                   f"with-twin={hits[mask].float().mean():.5f} no-twin={hits[~mask].float().mean():.5f}",
                   flush=True)
         return
-    for n, (beta, temp) in enumerate(grid):  # one candidate file per setting; the first keeps the plain name
+    for n, (beta, temp, gamma, null) in enumerate(grid):  # one file per setting; the first keeps the plain name
         top_i, top_s = [], []
         for start in range(0, len(eval_q), 1024):
-            s, i = torch.topk(scored(beta, temp, start, start + 1024), args.k, dim=1)
+            s, i = torch.topk(scored(beta, temp, gamma, null, start, start + 1024), args.k, dim=1)
             top_i.append(i.cpu().numpy().astype(np.int32))
             top_s.append(s.cpu().numpy().astype(np.float32))
-        tag = "tw" if n == 0 else f"tw_b{beta}_t{temp}"
+        tag = "tw" if n == 0 else f"tw_b{beta}_t{temp}_g{gamma}_n{null}"
         out = (args.work_dir / "full" / f"{args.name}{tag}_ret.npz") if args.twin_test else work_path(args, f"{args.name}_{tag}_ret.npz")
         out.parent.mkdir(parents=True, exist_ok=True)
         np.savez(out, eval_idx=np.concatenate(top_i),
                  eval_score=np.concatenate(top_s), eval_qid=np.array([q["query_id"] for q in eval_q]))
-        print(f"Saved twin-augmented candidates to {out} (beta={beta}, temp={temp})", flush=True)
+        print(f"Saved twin-augmented candidates to {out} (beta={beta}, temp={temp}, gamma={gamma}, null={null})", flush=True)
 
 
 def mine(args):
@@ -606,6 +630,10 @@ def main():
     p.add_argument("--base-revision", default=None)
     p.add_argument("--twin-betas", type=float, nargs="+", default=[1.0])
     p.add_argument("--twin-temps", type=float, nargs="+", default=[0.02])
+    p.add_argument("--twin-gammas", type=float, nargs="+", default=[0.0],
+                   help="penalty per year of gap between mean review times (logit units)")
+    p.add_argument("--twin-nulls", type=float, nargs="+", default=[-1.0],
+                   help="cosine level of the 'no twin' option; negative disables it")
     args = p.parse_args()
     global MODEL_NAME, MODEL_REVISION
     if args.base_model:  # e.g. intfloat/e5-large-v2, pinned to a commit for reproducibility
