@@ -225,3 +225,32 @@ dual-softmax column normalisation via tune_meta.py.
 
 The two encoders (val-split r5, full-data r7) are complementary: the blend adds +0.007 over either.
 The E5-base cross-encoder adds little on top of r7 alone (it was trained on the r3 candidates).
+
+## 15. Rebuild on E5 v1 (TA ruling: e5-*-v2 not allowed) and LambdaRank stacker (2026-12-12)
+
+The TA ruled that intfloat/e5-base-v2 may not be used (its training data is not documented); e5-large-v2
+falls under the same reasoning. Every model, negative set, pseudo-label set and cross-encoder was rebuilt
+from E5 v1 (intfloat/e5-base b533fe46..., intfloat/e5-large 4dc6d853...) with run_all.sh into a fresh
+work directory. Sanity check: the fine-tuned r1/r3 word embeddings are at distance 1.5-1.8 from E5 v1 and
+93.0 from E5 v2 (v1 vs v2 distance 93.0).
+
+| Stage (val, 4,000 held-out) | v2 (not allowed) | v1 |
+|---|---|---|
+| r1 E5-base R@10 | 0.65950 | 0.66550 |
+| r3 E5-base + negatives + pair loss R@10 | 0.69425 | 0.69175 |
+| r3 pseudo-label precision / count | 0.838 / 4,245 | 0.875 / 4,951 |
+| r5 E5-large, metadata twin (3-vs-2 simulation), no column norm | 0.68175 | 0.66950 |
+
+Gamma re-search on v1 r5 keeps (4, 4, 4, 0, 0); beta 0.3 is slightly better (0.6745 vs 0.6695).
+
+**LambdaRank stacker (stack_ltr.py)** on the v1 r5 validation dump, 50 candidates per query, 5-fold CV
+over the 4,000 queries:
+
+| | all | twinned | untwinned |
+|---|---|---|---|
+| hand-tuned final (twin + column norm) | 0.67950 | 0.75600 | 0.60300 |
+| LambdaRank stacker | **0.75225** | **0.84150** | **0.66300** |
+
+Gold within the 50 candidates: 0.8558. Top features by gain: final rank (0.30), final score, cosine gap
+to the best product, fused rank, twin rating/year/vote gaps, BM25 rank, twin mass, column term,
+category agreement. prod_labeled has zero gain (no label shortcut).
