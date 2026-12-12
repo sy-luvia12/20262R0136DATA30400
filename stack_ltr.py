@@ -193,6 +193,20 @@ def build(d, q_meta, t_meta, query_reviews, cat, lex, known, args, ce=None):
     return idx, F
 
 
+# score-like features whose scale depends on how many reviews the query has (3 in validation, 5 in
+# test): with --relative they become the gap to the query's best candidate
+SCALE_FEATURES = ("cos", "tw_mass", "tw_cos", "fused", "row_lsm", "col_term", "final",
+                  "cat_q_score", "cat_dot", "bm25", "ce")
+
+
+def relative(F):
+    F = F.copy()
+    for n in (FEATURE_NAMES.index(f) for f in SCALE_FEATURES):
+        col = F[:, :, n]
+        F[:, :, n] = col - np.nanmax(np.where(np.isnan(col), -np.inf, col), axis=1, keepdims=True)
+    return F
+
+
 def ce_lookup(ret_path, ce_path):
     ids = np.load(ret_path)["eval_idx"]
     ce = np.load(ce_path)
@@ -227,6 +241,7 @@ def main():
     ap.add_argument("--drop", nargs="*", default=[], help="feature names to leave out (ablation)")
     ap.add_argument("--val-ce", type=Path, nargs=2, metavar=("RET", "CE"))
     ap.add_argument("--test-ce", type=Path, nargs=2, metavar=("RET", "CE"))
+    ap.add_argument("--relative", action="store_true", help="per-query gaps instead of raw scores")
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     seed_everything()
@@ -248,6 +263,8 @@ def main():
     print("category classifiers ready (val)", flush=True)
     ce = ce_lookup(*args.val_ce) if args.val_ce else None
     idx, F = build(d, q_meta, t_meta, reviews, cat, lex, known, args, ce)
+    if args.relative:
+        F = relative(F)
     F = F[:, :, use]
     gold, mask = d["gold"], d["mask"].astype(bool)
     base = tm.recall(tm.final_rank(*tm.twin_scores(d, q_meta, t_meta, args.beta, args.temp, args.gammas)), gold, mask)
@@ -282,6 +299,10 @@ def main():
         dt = dict(np.load(path))
         assert list(dt["qid"]) == qids
         ti, TF = build(dt, q_meta, t_meta, reviews, cat, lex, known, args, ce)
+        if args.relative:
+            TF = relative(TF)
+        share = np.mean([j in known for j in ti[:, :10].ravel()])
+        print(f"{path.name}: labeled-product share in the hand-tuned top-10 {share:.4f}", flush=True)
         s = model.predict(TF[:, :, use].reshape(-1, len(use))).reshape(len(ti), -1)
         s = (s - s.mean(1, keepdims=True)) / (s.std(1, keepdims=True) + 1e-6)  # per-query z-score
         parts.append((ti, s))
@@ -290,6 +311,7 @@ def main():
         i, s = tm.blend((i, s), (ti, ts), 1.0 / n)  # running mean over the test dumps
     order = np.argsort(-s, 1, kind="stable")[:, :10]
     top = np.take_along_axis(i, order, 1)
+    print(f"labeled-product share in the stacker top-10 {np.mean([j in known for j in top.ravel()]):.4f}")
     ids = [it["item_id"] for it in catalog]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with open(args.output, "w", newline="") as f:

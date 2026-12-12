@@ -1,0 +1,144 @@
+"""Content reranker: LambdaRank over review->product evidence, folded into the product cosine (CPU).
+
+stack_ltr.py ranks everything at once and learned validation-only twin artefacts (in validation the gold
+product's twin is 2 held-out reviews while every distractor twin is a full training set the encoder was
+trained on), so it under-ranked labeled products on the test set. This script keeps the twin evidence in
+the hand-tuned formula (tune_meta.py) and learns only how well the review text matches the product:
+
+  dense cosine (gap to the query's best, rank), BM25 (gap, rank), category agreement of a
+  reviews->category and a product->category classifier, store name in the reviews, shared numbers and
+  title words
+
+It is trained on the validation queries that have no twin (their gold product is unlabeled, like a
+product no training review set points to), over the top-K dense candidates. The ranker score s
+(z-scored per query) is folded into the dump: p_score <- p_score + lam * s for the top-K products, so
+the twin, column normalisation, blend and cross-encoder steps run unchanged on the new dump.
+
+  python content_ltr.py --val-dump work/val/r5_twdump_val.npz --lam 0.01 \
+      --out-val work/val/r5c_twdump_val.npz                                     # CV predictions
+  python content_ltr.py --val-dump work/val/r5_twdump_val.npz --lam 0.01 \
+      --test-dumps work/full/r5_twdump_test.npz --out-test work/full/r5c_twdump_test.npz
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+
+import stack_ltr as sl
+import tune_meta as tm
+from bm25_baseline import tokenize as bm25_tokenize
+
+FEATURES = ["cos_gap", "cos_rank", "bm25_gap", "bm25_rank", "cat_q_gap", "cat_dot_gap",
+            "cat_top_match", "cat_l1_match", "store_hit", "num_overlap", "title_overlap"]
+
+
+def features(d, reviews, cat, lex, K):
+    q_dec, p_dec, p_top, top_level = cat
+    q_prob = sl.softmax(q_dec, 0.1)
+    idx = d["p_idx"][:, :K]
+    cos = d["p_score"][:, :K].astype(np.float64)
+    F = np.zeros((len(idx), K, len(FEATURES)), dtype=np.float32)
+    for q in range(len(idx)):
+        cand = idx[q]
+        text = " ".join(r.get("text") or "" for r in reviews[q])
+        low, tok, nums = text.lower(), set(bm25_tokenize(text)), set(sl.NUM_RE.findall(text))
+        bm = lex.scores(text)[cand]
+        cq = q_dec[q, p_top[cand]]
+        cd = sl.softmax(p_dec[cand], 0.1) @ q_prob[q]
+        qtop = q_dec[q].argmax()
+        for k, j in enumerate(cand.tolist()):
+            store = lex.store[j]
+            F[q, k] = [cos[q, k] - cos[q, 0], k, bm[k] - bm.max(), (bm > bm[k]).sum(),
+                       cq[k] - cq.max(), cd[k] - cd.max(), qtop == p_top[j],
+                       top_level[qtop] == top_level[p_top[j]], bool(store) and " ".join(store) in low,
+                       len(nums & lex.title_num[j]), len(tok & lex.title_tok[j]) / (1 + len(lex.title_tok[j]))]
+        if q % 4000 == 0:
+            print(f"features {q:,}/{len(idx):,}", flush=True)
+    return idx, F
+
+
+def zscore(s):
+    return (s - s.mean(1, keepdims=True)) / (s.std(1, keepdims=True) + 1e-6)
+
+
+def fold_in(d, s, lam, K):
+    out = dict(d)
+    p = d["p_score"].astype(np.float32).copy()
+    p[:, :K] += lam * s
+    order = np.argsort(-p, 1, kind="stable")  # keep the dump sorted by (new) product score
+    out["p_score"] = np.take_along_axis(p, order, 1)
+    out["p_idx"] = np.take_along_axis(d["p_idx"], order, 1)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--val-dump", type=Path, required=True)
+    ap.add_argument("--test-dumps", type=Path, nargs="*", default=[])
+    ap.add_argument("--out-val", type=Path)
+    ap.add_argument("--out-test", type=Path, nargs="*", default=[])
+    ap.add_argument("--data-dir", type=Path, default=Path("data"))
+    ap.add_argument("--cands", type=int, default=50)
+    ap.add_argument("--lams", type=float, nargs="+", default=[0.0, 0.005, 0.01, 0.02, 0.04])
+    ap.add_argument("--gammas", type=float, nargs=5, default=[4, 4, 4, 0, 0])
+    args = ap.parse_args()
+    sl.seed_everything()
+    K = args.cands
+
+    catalog = tm.load_json(args.data_dir / "catalog.json")
+    train = tm.load_json(args.data_dir / "train_gold.json")
+    test = tm.load_json(args.data_dir / "test_queries.json")
+    item_index = {it["item_id"]: n for n, it in enumerate(catalog)}
+    lex = sl.Lexical(catalog)
+    d = dict(np.load(args.val_dump))
+    q_meta, t_meta, qids = tm.build_meta("val", args.data_dir)
+    assert list(d["qid"]) == qids
+    reviews, _ = sl.split_queries("val", train, test)
+    known = sl.labeled_items("val", train, item_index, d)
+    cat = sl.category_features("val", catalog, train, item_index, reviews, known)
+    idx, F = features(d, reviews, cat, lex, K)
+    gold, mask = d["gold"], d["mask"].astype(bool)
+    print(f"gold in top-{K} dense: {np.mean((idx == gold[:, None]).any(1)):.4f}", flush=True)
+
+    # cross-fitted ranker scores for every validation query (ranker trained on untwinned queries only)
+    folds = np.arange(len(idx)) % 5
+    np.random.RandomState(sl.SEED).shuffle(folds)
+    s = np.zeros(idx.shape)
+    for f in range(5):
+        m = sl.fit(sl.ranker(), idx, F, gold, np.flatnonzero((folds != f) & ~mask))
+        te = np.flatnonzero(folds == f)
+        s[te] = m.predict(F[te].reshape(-1, F.shape[2])).reshape(len(te), -1)
+    s = zscore(s)
+    dense_only = np.take_along_axis(idx, np.argsort(-s, 1, kind="stable"), 1)
+    print("content ranker alone R@10 all/twinned/untwinned",
+          [round(float(x), 5) for x in tm.recall(dense_only, gold, mask)])
+    best = None
+    for lam in args.lams:
+        dv = fold_in(d, s, lam, K)
+        r = tm.recall(tm.final_rank(*tm.twin_scores(dv, q_meta, t_meta, 0.2, 0.02, args.gammas)), gold, mask)
+        print(f"lam {lam}: final R@10 all/twinned/untwinned", [round(float(x), 5) for x in r], flush=True)
+        if best is None or r[0] > best[1]:
+            best = (lam, r[0])
+    lam = best[0]
+    print(f"best lam {lam}", flush=True)
+    if args.out_val:
+        np.savez(args.out_val, **fold_in(d, s, lam, K))
+
+    if args.test_dumps:
+        model = sl.fit(sl.ranker(), idx, F, gold, np.flatnonzero(~mask))
+        reviews, _ = sl.split_queries("test", train, test)
+        known = sl.labeled_items("test", train, item_index, None)
+        cat = sl.category_features("test", catalog, train, item_index, reviews, known)
+        for path, out in zip(args.test_dumps, args.out_test):
+            dt = dict(np.load(path))
+            ti, TF = features(dt, reviews, cat, lex, K)
+            st = zscore(model.predict(TF.reshape(-1, TF.shape[2])).reshape(len(ti), -1))
+            np.savez(out, **fold_in(dt, st, lam, K))
+            print(f"Saved {out} (lam {lam})", flush=True)
+
+
+if __name__ == "__main__":
+    main()
