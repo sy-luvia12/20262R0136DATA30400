@@ -288,6 +288,5 @@ be the answer, so its score drops by d.
 | + content LTR + absent 0.01 | — | 0.83805 |
 
 Content LTR lam grid on val: 0 → 0.6795, 0.005 → 0.68525, 0.01 → 0.69075, 0.02 → 0.6915,
-0.04 → 0.6875. The validation gain sits on untwinned queries (+0.02), which are only ~a few percent of
-test queries' answers that lack a twin signal, so it barely moves Kaggle. Both changes are within
+0.04 → 0.6875. The validation gain sits on untwinned queries (+0.02) but barely moves Kaggle (+0.0002). Both changes are within
 ±0.0015 of the baseline; r5-only post-processing is close to saturated.
