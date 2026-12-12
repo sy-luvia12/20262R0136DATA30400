@@ -208,3 +208,20 @@
 2. Kaggle 제출 전에 고정된 검증셋 Recall@10을 먼저 확인한다.
 3. 검증 점수가 개선된 실험만 Kaggle에 제출하고 제출 파일명과 공개 점수를 함께 적는다.
 4. 리뷰 원문은 외부 LLM API로 보내지 않는다. 모든 임베딩 및 fine-tuning은 제공된 GPU 환경에서 로컬로 처리한다.
+
+## 14. r7: e5-large on all 20k labeled queries + r3 pseudo labels; model blend (2026-12-12)
+
+r7 = same recipe as r5 but trained on the full train_gold (no held-out val) plus the r3 pseudo labels,
+hard negatives from make_full_neg.py. All scores below use the metadata twin (gammas 4,4,4,0,0) and
+dual-softmax column normalisation via tune_meta.py.
+
+| Version | What | Public |
+|---|---|---|
+| v20 | r7 alone, no CE | 0.85094 |
+| v19 | r7 + CE scores reused from r5 candidates (28.5% pairs missing) | 0.85194 |
+| v21 | r7 + fresh CE scores on r7 top-30 | 0.85013 |
+| v22 | blend 0.5*r5 + 0.5*r7 twin scores, no CE | 0.85799 |
+| **v23** | v22 + CE (r5 and r7 CE scores merged, 1.1% missing), w=1 | **0.85960** |
+
+The two encoders (val-split r5, full-data r7) are complementary: the blend adds +0.007 over either.
+The E5-base cross-encoder adds little on top of r7 alone (it was trained on the r3 candidates).

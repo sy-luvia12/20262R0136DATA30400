@@ -92,6 +92,21 @@ def twin_scores(d, q_meta, t_meta, beta, temp, gammas, col_w=0.0):
     return np.array(out_i), np.array(out_s)
 
 
+def blend(a, b, w):
+    """(1-w)*a + w*b over the union of two candidate lists; a product missing from one list
+    gets that list's lowest score for the query."""
+    (ia, sa), (ib, sb) = a, b
+    out_i, out_s = [], []
+    for q in range(len(ia)):
+        da = dict(zip(ia[q].tolist(), sa[q].tolist())); db = dict(zip(ib[q].tolist(), sb[q].tolist()))
+        lo_a, lo_b = sa[q].min(), sb[q].min()
+        u = np.array(sorted(set(da) | set(db)))
+        s = np.array([(1 - w) * da.get(j, lo_a) + w * db.get(j, lo_b) for j in u.tolist()])
+        top = np.argsort(-s, kind="stable")[:100]
+        out_i.append(u[top]); out_s.append(s[top])
+    return np.array(out_i), np.array(out_s)
+
+
 def column_normalise(idx, s, tau):
     s = s / tau
     flat_i, flat_s = idx.ravel(), s.ravel()
@@ -154,6 +169,8 @@ def main():
     ap.add_argument("--ce-weight", type=float, default=0.0)
     ap.add_argument("--pseudo-out", type=Path, help="write self-training labels for confident test queries")
     ap.add_argument("--pseudo-threshold", type=float, default=0.8)
+    ap.add_argument("--dump2", type=Path, help="second model's dump to blend with (test mode)")
+    ap.add_argument("--w2", type=float, default=0.5, help="weight of --dump2 in the blend")
     ap.add_argument("--ret-out", type=Path, help="save the candidates as a pipeline.py candidate file (for rerank)")
     args = ap.parse_args()
     d = dict(np.load(args.dump))
@@ -194,6 +211,10 @@ def main():
                     print("beta", beta, "temp", temp, [round(float(x), 5) for x in ev(beta, temp, g)], flush=True)
         return
     i, s = twin_scores(d, q_meta, t_meta, args.beta, args.temp, args.gammas, args.twin_col)
+    if args.dump2:
+        d2 = dict(np.load(args.dump2))
+        assert list(d2["qid"]) == qids
+        i, s = blend((i, s), twin_scores(d2, q_meta, t_meta, args.beta, args.temp, args.gammas, args.twin_col), args.w2)
     i, s = i[:, :args.k], s[:, :args.k]
     if args.ret_out:
         np.savez(args.ret_out, eval_idx=i.astype(np.int32), eval_score=s.astype(np.float32), eval_qid=np.array(qids))
