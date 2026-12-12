@@ -312,6 +312,19 @@ def twin(args):
         return s
 
     nulls = [None if v < 0 else v for v in args.twin_nulls]
+    if args.twin_dump:  # raw similarities for tuning metadata features on the CPU
+        tw_i, tw_c, p_i, p_s = [], [], [], []
+        for start in range(0, len(eval_q), 1024):
+            c, i = torch.topk((Q[start:start + 1024] @ T.T).float(), 512, dim=1)
+            tw_i.append(i.cpu().numpy().astype(np.int32)); tw_c.append(c.cpu().numpy())
+            s, i = torch.topk((Q[start:start + 1024] @ P.T).float(), args.k, dim=1)
+            p_i.append(i.cpu().numpy().astype(np.int32)); p_s.append(s.cpu().numpy())
+        np.savez(args.twin_dump, tw_idx=np.concatenate(tw_i), tw_cos=np.concatenate(tw_c),
+                 p_idx=np.concatenate(p_i), p_score=np.concatenate(p_s), item_of_t=np.array(labeled_item),
+                 gold=(gold.cpu().numpy() if gold is not None else np.full(len(eval_q), -1)),
+                 mask=mask.cpu().numpy(), qid=np.array([q["query_id"] for q in eval_q]))
+        print(f"Dumped twin similarities to {args.twin_dump}", flush=True)
+        return
     grid = [(b, m, g, z) for b in args.twin_betas for m in args.twin_temps
             for g in args.twin_gammas for z in nulls]
     if gold is not None:
@@ -632,6 +645,8 @@ def main():
     p.add_argument("--twin-temps", type=float, nargs="+", default=[0.02])
     p.add_argument("--twin-gammas", type=float, nargs="+", default=[0.0],
                    help="penalty per year of gap between mean review times (logit units)")
+    p.add_argument("--twin-dump", type=Path, default=None,
+                   help="save top twin/product similarities instead of scoring (for CPU tuning)")
     p.add_argument("--twin-nulls", type=float, nargs="+", default=[-1.0],
                    help="cosine level of the 'no twin' option; negative disables it")
     args = p.parse_args()
