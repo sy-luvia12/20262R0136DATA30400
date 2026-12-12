@@ -1,6 +1,6 @@
 """CPU tuning of review-metadata penalties for twin matching (no GPU needed).
 
-Input: similarity dumps written by `pipeline.py twin --twin-dump` (top-512 labeled review sets
+Input: similarity dumps written by "pipeline.py twin --twin-dump" (top-512 labeled review sets
 and top-K products per query, with cosine scores). The twin evidence for a query is
 
     softmax_t( cos(q, t) / temp - sum_f gamma_f * |meta_f(q) - meta_f(t)| ) * beta
@@ -65,11 +65,13 @@ def build_meta(mode, data_dir: Path):
     return q_meta, np.array(t_meta), [q["query_id"] for q in eval_q]
 
 
-def twin_scores(d, q_meta, t_meta, beta, temp, gammas):
+def twin_scores(d, q_meta, t_meta, beta, temp, gammas, col_w=0.0):
     """Product scores over the union of top-K products and twin products, as (idx, score)."""
     logits = d["tw_cos"].astype(np.float64) / temp
     diff = np.abs(q_meta[:, None, :] - t_meta[d["tw_idx"]])  # (Q, 512, F)
     logits -= diff @ np.asarray(gammas, dtype=np.float64)
+    if col_w > 0:  # dual softmax: a labeled review set that fits another query better counts less here
+        logits = logits + col_w * column_normalise(d["tw_idx"], logits, 1.0)
     logits -= logits.max(1, keepdims=True)
     prob = np.exp(logits)
     prob /= prob.sum(1, keepdims=True)
@@ -143,6 +145,8 @@ def main():
     ap.add_argument("--temp", type=float, default=0.02)
     ap.add_argument("--gammas", type=float, nargs=len(FEATURES), default=[4, 0, 0, 0, 0])
     ap.add_argument("--search", action="store_true", help="coordinate search over gammas (val)")
+    ap.add_argument("--twin-col", type=float, default=0.0, help="weight of the twin column normalisation")
+    ap.add_argument("--col-grid", action="store_true", help="validation grid over --twin-col")
     ap.add_argument("--output", type=Path)
     ap.add_argument("--k", type=int, default=100, help="candidates per query kept for the final ranking")
     ap.add_argument("--ce-ret", type=Path, help="candidate file the cross-encoder scores belong to")
@@ -150,6 +154,7 @@ def main():
     ap.add_argument("--ce-weight", type=float, default=0.0)
     ap.add_argument("--pseudo-out", type=Path, help="write self-training labels for confident test queries")
     ap.add_argument("--pseudo-threshold", type=float, default=0.8)
+    ap.add_argument("--ret-out", type=Path, help="save the candidates as a pipeline.py candidate file (for rerank)")
     args = ap.parse_args()
     d = dict(np.load(args.dump))
     q_meta, t_meta, qids = build_meta(args.mode, args.data_dir)
@@ -164,6 +169,13 @@ def main():
             return recall(ranked, gold, mask)
 
         g = list(args.gammas)
+        if args.col_grid:
+            for cw in (0, 0.25, 0.5, 1.0):
+                for beta in (0.2, 0.3):
+                    i, s = twin_scores(d, q_meta, t_meta, beta, args.temp, g, cw)
+                    print("twin_col", cw, "beta", beta, [round(float(x), 5) for x in recall(i, gold, mask)],
+                          "with col norm", round(float(recall(final_rank(i, s), gold)[0]), 5), flush=True)
+            return
         print("start", g, ev(args.beta, args.temp, g), flush=True)
         if args.search:
             steps = {0: [0, 2, 4, 6, 8, 12], 1: [0, 1, 2, 4, 8], 2: [0, 1, 2, 4, 8], 3: [0, 1, 2, 4, 8], 4: [0, 0.5, 1, 2, 4]}
@@ -181,8 +193,11 @@ def main():
                 for temp in (0.015, 0.02, 0.03):
                     print("beta", beta, "temp", temp, [round(float(x), 5) for x in ev(beta, temp, g)], flush=True)
         return
-    i, s = twin_scores(d, q_meta, t_meta, args.beta, args.temp, args.gammas)
+    i, s = twin_scores(d, q_meta, t_meta, args.beta, args.temp, args.gammas, args.twin_col)
     i, s = i[:, :args.k], s[:, :args.k]
+    if args.ret_out:
+        np.savez(args.ret_out, eval_idx=i.astype(np.int32), eval_score=s.astype(np.float32), eval_qid=np.array(qids))
+        print(f"Saved candidates to {args.ret_out}", flush=True)
     if args.ce_weight > 0:
         # reuse cross-encoder scores of earlier candidates: same (query, product) pairs keep their
         # score; pairs the cross-encoder never saw get that query's lowest score
