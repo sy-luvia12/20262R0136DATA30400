@@ -290,3 +290,15 @@ be the answer, so its score drops by d.
 Content LTR lam grid on val: 0 → 0.6795, 0.005 → 0.68525, 0.01 → 0.69075, 0.02 → 0.6915,
 0.04 → 0.6875. The validation gain sits on untwinned queries (+0.02) but barely moves Kaggle (+0.0002). Both changes are within
 ±0.0015 of the baseline; r5-only post-processing is close to saturated.
+
+## 17. Full v1 recipe (`run_all.sh`, E5 v1 only)
+
+| Submission (all E5 v1, no v2 weights anywhere) | Kaggle public |
+|---|---|
+| r5 hand-tuned (twin + column norm) | 0.83694 |
+| r5 + r7 blend (w 0.5), no CE | 0.85033 |
+| r5 + r7 blend + absent penalty 0.01, no CE | 0.85003 |
+| **r5 + r7 blend + E5-base listwise CE (top 30, weight 1) = `run_all.sh` output `2025320513_final.csv`** | **0.85305** |
+
+For reference, the same recipe on e5-base-v2 scored 0.85960 (v23); that model is not allowed (TA ruling),
+so the v1 result is the one to submit. Train-item share of the final top-10: 0.349.
