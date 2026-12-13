@@ -302,3 +302,36 @@ Content LTR lam grid on val: 0 → 0.6795, 0.005 → 0.68525, 0.01 → 0.69075, 
 
 For reference, the same recipe on e5-base-v2 scored 0.85960 (v23); that model is not allowed (TA ruling),
 so the v1 result is the one to submit. Train-item share of the final top-10: 0.349.
+
+## 18. Per-review matching (Mac, MPS; `local_embed.py`, `perreview_val.py`, `perreview_twin_val.py`)
+
+The r5 encoder (exported as fp16) was run on Apple MPS to embed every review on its own
+(80 words, "query: " prefix) besides the usual 5-review set text.
+
+**Product side** (2,000 untwinned validation queries, 5-review query, top-200 rerank):
+set cosine alone R@10 0.70750. Adding an aggregate of the five per-review cosines
+(mean, max, top-3 mean, min, log-sum-exp at 0.02/0.05, per-review top-10 votes) gives at best
+0.70950 (log-sum-exp 0.02, weight 0.1) — no real gain. The encoder was trained on set texts,
+and the set embedding already carries what the single reviews add.
+
+**Twin side** (2,000 twinned queries; 3 query reviews vs the labeled sets' reviews):
+
+| Twin score among the top-512 labeled sets | twin@1 | twin@5 | twin@20 |
+|---|---|---|---|
+| set cosine (current) | 0.2670 | 0.5090 | 0.7320 |
+| pairmean (mean of all review-pair cosines) | 0.2735 | 0.4860 | 0.6560 |
+| set + 1·pairmean | 0.3030 | 0.5400 | 0.7435 |
+| set + 2·pairmean | 0.3125 | 0.5370 | 0.7295 |
+
+End to end with `tune_meta.py val --gammas 4 4 4 0 0` (all / with twin / no twin), best per dump:
+
+| Twin dump | temp | beta | R@10 |
+|---|---|---|---|
+| r5 set cosine | 0.02 | 0.3 | 0.6745 / 0.7650 / 0.5840 |
+| r5 (set + 2·pairmean)/3 | 0.01 | 0.3 | 0.6770 / 0.7710 / 0.5830 |
+
+Better twin retrieval (+4.5 points twin@1) moves R@10 by only +0.0025, inside validation noise.
+Note the validation twins are 3-vs-2 reviews; on test both sides have 5 reviews and the set
+embedding is stronger, so the gain there is likely smaller still. Not submitted.
+Conclusion: with the current encoders, local post-processing is saturated; the next gains need
+another trained model (a second E5-large for a 3-way blend, or a stronger cross-encoder).
