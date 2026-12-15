@@ -440,3 +440,10 @@ mean review year instead of the ridge prediction.
 
 LightGBM runs differ by ~0.003, so validation alone could not settle it. **Kaggle public 0.86151**
 (from 0.86071, +0.0008); now the final file and run_all.sh stage 7.
+
+## 23. Fine-tuned SPLADE on the twin side (validation, no content LTR)
+
+SPLADE dot product between the query (first 3 reviews) and each of its 512 candidate labeled review
+sets, z-scored per query and added to the E5 twin cosine (× w × row std of the cosine):
+w 0 / 0.2 / 0.4 / 0.7 / 1.0 → R@10 0.6795 / 0.6790 / 0.67775 / 0.67875 / 0.6755. No gain: E5
+twin matching already captures it. Dropped.
