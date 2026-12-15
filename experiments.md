@@ -413,3 +413,15 @@ As content-LTR features (year features on, same chain as §20):
 No gain: much better on its own, but inside the ranker it adds nothing over zero-shot SPLADE plus
 the BM25/store/title features, and the ranker only reorders the dense top 50 (gold in top 50:
 0.828), so SPLADE's extra recall is not used. Not submitted; the final file stays at 0.86071.
+
+Using the fine-tuned SPLADE for candidates instead (validation, r5 dump):
+
+- Candidate coverage (gold in top K): dense 50/100/200 = 0.828 / 0.898 / 0.949; fine-tuned SPLADE
+  0.785 / 0.862 / 0.919; union 0.876 / 0.929 / 0.968. Gold outside dense top 200 but in SPLADE
+  top 50: 0.78% — the ceiling for adding SPLADE-only candidates.
+- Fusing SPLADE into the 200 dense candidate scores (per-query z-score × w × std of p_score):
+  `tune_meta` alone 0.6695 → 0.67875 (w 0.3) / **0.6825 (w 0.6)** / 0.68075 (w 1.0).
+- With the full content LTR on top (year + zero-shot SPLADE features, as in the final): 0.70775
+  (lam 0.03) vs 0.70725 without fusion — the ranker already captured the same signal.
+
+Not submitted.
