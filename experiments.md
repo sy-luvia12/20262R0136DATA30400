@@ -364,3 +364,34 @@ Full chain (`tune_meta` twin + content LTR, all / twinned / untwinned):
 
 +0.002: SPLADE mostly repeats what the BM25, store and title-word features already give the
 ranker. Not submitted. Mac note: import lightgbm before torch (two OpenMP runtimes segfault).
+
+## 20. Review-year features (`content_ltr.py --year-feature`)
+
+Idea: reviews carry a timestamp, so a product's reviews cluster in time. A Ridge model
+(alpha 1.0, word 1-2gram + char_wb 3-5 TF-IDF, 300k each) predicts a product's mean review
+year from its passage. Fit on labelled products only (train split in val mode, train+val in test
+mode). Fit quality on held-out products: corr 0.725, MAE 1.63 years (target std 3.1).
+Three LTR features per candidate: |query year − predicted year|, the signed difference, and the
+gap relative to the best candidate in the list.
+
+| Content LTR features | best lam | R@10 (all) |
+|---|---|---|
+| 11 features (§16; Mac rerun) | 0.02 | 0.6910 |
+| + year | 0.02 | 0.7040 |
+| + year + SPLADE (§19) | 0.03 | 0.70725 |
+
++0.016 on validation. Earlier content LTR gained +0.0115 on validation but only +0.0002 on
+Kaggle; this time the gain carried over: **Kaggle public 0.86071** (from 0.85305, +0.0077),
+submitted as `2025320513_final.csv` (run_all.sh stage 7). The test chain (r5y/r7y dumps → blend → CE top-30)
+needs CE scores for new candidates: `local_ce_fill.py` scores only the missing pairs with the
+same cross-encoder (check on overlapping pairs: corr 0.99999, mean abs diff 0.0077).
+
+## 21. SPLADE fine-tuning on Kaggle (`splade_train.py`, `splade_eval.py`)
+
+Mac training was too slow and froze the laptop, so it runs on a private Kaggle notebook
+(GPU T4 ×2). InfoNCE with in-batch negatives plus one hard negative per query, FLOPS
+regulariser (1e-4, quadratic warm-up over the first third), queries = random 3-5 review subset,
+batch 16, lr 2e-5, 2 epochs. T4 needed gradient checkpointing (OOM otherwise); ~5.5 s/step.
+The val model (trained on train split) and the full model (train+val) run in parallel, one per
+GPU. Inputs: the code kit and a private copy of the course data (catalog text cut to 400 words per
+field, reviews to the cleaned 80-word snippet plus timestamp — what the pipeline uses).

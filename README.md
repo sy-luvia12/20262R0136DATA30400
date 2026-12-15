@@ -49,28 +49,28 @@ validation scores, and Kaggle public scores for each experiment.
 
 ## Final pipeline (reproduces the best submission)
 
-Run on the SageMaker GPU notebook (`ml.g6.2xlarge`, one NVIDIA L4) from the repository root,
-with the four data files in `data/`:
+Run on a CUDA GPU (the final run used a SageMaker `ml.g6.2xlarge`, one NVIDIA L4) from the
+repository root, with the four data files in `data/`:
 
 ```bash
 python -m pip install -r requirements-gpu.txt
 ./run_all.sh
 ```
 
-`run_all.sh` calls the stages of `pipeline.py` in order and writes
-`outputs/2025320513_final.csv`, then checks it with `check_submission.py`. Intermediate
-files (encoders, candidate lists, scores) go to `$WORK` (default
-`/home/ec2-user/SageMaker/work`); logs go to `logs/`. All seeds are fixed in
-`dense_retrieval.seed_everything` (random, NumPy, PyTorch, CUDA, cuDNN deterministic).
+`run_all.sh` calls the stages in order and writes `outputs/2025320513_final.csv`, then checks it
+with `check_submission.py`. Intermediate files go to `$WORK`; logs go to `logs/`. `START=n`
+resumes from stage n. All seeds are fixed in `dense_retrieval.seed_everything` (random, NumPy,
+PyTorch, CUDA, cuDNN deterministic).
 
-| Step | Stage | What it does |
+| Stage | Scripts | What it does |
 |---|---|---|
-| 1 | `encoder r1`, `retrieve`, `mine` | Fine-tune `intfloat/e5-base-v2` (pinned revision) as a dual encoder with symmetric in-batch InfoNCE on 16,000 training review sets; keep 4,000 for validation; mine hard negatives |
-| 2 | `encoder r3` | Retrain with one mined hard negative per query and a review-set pair loss (3 vs. 2 reviews of the same product) |
-| 3 | `pseudo`, `encoder r4` | Add test/held-out review sets whose top-1 prediction is confident (probability ≥ 0.8) as pseudo-labeled pairs and retrain |
-| 4 | `twin` | Add evidence from labeled training review sets that resemble the query (softmax over review-set similarity, weight 0.2) |
-| 5 | `cross`, `rerank` | Train an E5 cross-encoder with a listwise loss (1 positive + 7 hard negatives) and rescore the top 30 candidates |
-| 6 | `final` | Combine scores with a row softmax and a column softmax over all test queries (dual-softmax), write top 10 |
+| 1 | `pipeline.py encoder/retrieve/mine r1` | Fine-tune `intfloat/e5-base` (E5 v1, pinned revision) as a dual encoder with symmetric in-batch InfoNCE on 16,000 training review sets (4,000 held out); mine hard negatives |
+| 2 | `pipeline.py encoder/final/pseudo r3` | Retrain with one hard negative per query and a review-set pair loss; confident predictions (p ≥ 0.8) on unlabeled review sets become pseudo-labels |
+| 3 | `pipeline.py cross r3` | E5-base cross-encoder, listwise loss over 1 positive + 7 mined negatives |
+| 4 | `pipeline.py encoder/twin r5`, `tune_meta.py val` | `intfloat/e5-large` (E5 v1) dual encoder on 16,000 sets + pseudo-labels; twin evidence from similar labeled review sets with metadata gaps (review year, helpful votes, verified share) |
+| 5 | `pipeline.py encoder/twin r7` | Same E5-large encoder trained on all 20,000 labeled sets |
+| 6 | `tune_meta.py test`, `pipeline.py rerank` | Blend r5 and r7 (0.5), column (dual-softmax) normalisation over all test queries, cross-encoder rerank of the top 30 → `outputs/final_v1.csv` (Kaggle 0.85305) |
+| 7 | `local_splade.py`, `content_ltr.py`, stage-6 tools | LightGBM LambdaRank over the top 50 with content features (BM25, category, store, numbers), zero-shot SPLADE match, and review-time features (ridge model predicting a product's review year from its text); folded into both dumps, then blend + cross-encoder again → `outputs/2025320513_final.csv` (Kaggle 0.86071) |
 
 Validation numbers for every step and the Kaggle public score of each submission are in
 [`experiments.md`](experiments.md).
@@ -78,11 +78,13 @@ Validation numbers for every step and the Kaggle public score of each submission
 ### Data and model rules
 
 - Only the course files in `data/` are used. Test reviews are used without labels.
-- `intfloat/e5-base-v2` is pre-trained on CCPairs and MS MARCO / NQ / NLI, not on Amazon
-  product data; it is fine-tuned here only on `train_gold.json`.
-- No external LLM API is called; no review text leaves the notebook.
+- Pretrained models, all with documented training data and none trained on Amazon review data:
+  `intfloat/e5-base` and `intfloat/e5-large` (E5 v1, arXiv:2212.03533: CCPairs, MS MARCO, NQ,
+  NLI), and `naver/splade-cocondenser-ensembledistil` (MS MARCO passage ranking). Revisions are
+  pinned in the code. E5 v2 models are not used in the final pipeline.
+- No LLM is used anywhere in the pipeline, and no external API is called.
 
-## Earlier GPU experiments (dense_retrieval.py)
+## Earlier GPU experiments (dense_retrieval.py; not part of the final pipeline)
 
 Run `dense_retrieval.py` from the SageMaker notebook after placing the four course
 data files in `data/` and installing `requirements-gpu.txt`.

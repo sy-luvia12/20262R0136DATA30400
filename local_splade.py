@@ -1,4 +1,4 @@
-"""Encode catalog passages and review-set queries with SPLADE (learned sparse retrieval) on MPS/CPU.
+"""Encode catalog passages and review-set queries with SPLADE (learned sparse retrieval) on CUDA, MPS or CPU.
 
 Checkpoint: naver/splade-cocondenser-ensembledistil, pinned revision. Its model card lists MS MARCO
 passage ranking as the training data (base: Luyu/co-condenser-marco); no Amazon data is mentioned.
@@ -24,6 +24,7 @@ from transformers import AutoModelForMaskedLM, AutoTokenizer
 import dense_retrieval as dr
 import pipeline as pl
 
+KINDS = ("catalog", "val3", "val_rest", "trainval_sets", "train_sets", "test")
 MODEL = "naver/splade-cocondenser-ensembledistil"
 REVISION = "49cf4c7b0db5b870a401ddf5e2669993ef3699c7"
 
@@ -32,15 +33,21 @@ def texts_for(kind, data_dir, words):
     catalog, train, test = pl.load_data(data_dir)
     if kind == "catalog":
         return [dr.product_passage(item) for item in catalog]
+    train_q, val_q, _ = pl.split_queries(train, test, "val")
     if kind == "val3":  # same query text as the validation twin dumps: the first 3 reviews
-        _, val_q, _ = pl.split_queries(train, test, "val")
         return [pl.subset_query(q, 0, 3, words) for q in val_q]
+    if kind == "val_rest":  # reviews 4-5 of each validation set (the simulated twins)
+        return [pl.subset_query(q, 3, 5, words) for q in val_q]
+    if kind == "trainval_sets":  # labeled index of the validation setup (16,000 sets)
+        return pl.query_texts(train_q, words)
+    if kind == "train_sets":  # labeled index for the test set (all 20,000 sets)
+        return pl.query_texts(train, words)
     return pl.query_texts(test, words)
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--kind", choices=("catalog", "val3", "test"), required=True)
+    p.add_argument("--kind", choices=KINDS, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--data-dir", type=Path, default=Path("data"))
     p.add_argument("--words-per-review", type=int, default=80)
@@ -48,14 +55,16 @@ def main():
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--fp16", action="store_true")
+    p.add_argument("--model", type=Path, default=None, help="fine-tuned model dir (splade_train.py); default: pinned checkpoint")
     p.add_argument("--min-weight", type=float, default=0.0, help="drop smaller weights to save space")
     args = p.parse_args()
 
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
     texts = texts_for(args.kind, args.data_dir, args.words_per_review)[:args.limit]
     max_length = args.max_length or (256 if args.kind == "catalog" else 512)
-    tok = AutoTokenizer.from_pretrained(MODEL, revision=REVISION)
-    model = AutoModelForMaskedLM.from_pretrained(MODEL, revision=REVISION, dtype=torch.float16 if args.fp16 else torch.float32).to(device).eval()
+    source, kw = (str(args.model.expanduser()), {}) if args.model else (MODEL, {"revision": REVISION})
+    tok = AutoTokenizer.from_pretrained(source, **kw)
+    model = AutoModelForMaskedLM.from_pretrained(source, **kw, torch_dtype=torch.float16 if args.fp16 else torch.float32).to(device).eval()
 
     order = np.argsort([-len(t) for t in texts])
     rows = [None] * len(texts)

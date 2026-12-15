@@ -8,6 +8,8 @@
 #
 # Pretrained models: intfloat/e5-base and intfloat/e5-large (E5 v1, arXiv:2212.03533), pinned
 # revisions. Their training data (CCPairs; MS-MARCO, NQ, NLI) is documented and has no Amazon data.
+# Stage 7 also uses naver/splade-cocondenser-ensembledistil (MS MARCO passage ranking; pinned in
+# local_splade.py) without fine-tuning, as three ranking features.
 # Only the course data in data/ is used. Test reviews are used without labels: as queries,
 # for joint (column) normalisation, and for confident self-training pseudo-labels.
 set -euo pipefail
@@ -74,6 +76,31 @@ ln -sfn "$WORK/val/r3_cross" "$WORK/full/fin_cross"
 $P rerank   --split full --name fin --rerank-k 30        >> logs/final.log 2>&1
 $T test --dump "$WORK/full/r5_twdump_test.npz" --dump2 "$WORK/full/r7_twdump_test.npz" --w2 0.5 $META \
         --k 30 --ce-ret "$WORK/full/fin_ret.npz" --ce "$WORK/full/fin_ce.npy" --ce-weight 1 \
-        --output "$OUT"                                  >> logs/final.log 2>&1
+        --output outputs/final_v1.csv                    >> logs/final.log 2>&1
+python check_submission.py outputs/final_v1.csv
+fi
+
+# 7. Content ranker (LightGBM LambdaRank over the top 50, cross-fitted on the 4,000 held-out sets)
+#    with two extra feature groups: zero-shot SPLADE match (gap, rank, ratio) and review time
+#    (a ridge model predicts each product's mean review year from its catalog text; features are
+#    the gap to the query's review year). Its score is folded into both dumps (lam 0.03), then the
+#    stage-6 blend and cross-encoder rerank run again on the new candidates.
+if stage 7; then
+mkdir -p "$WORK/splade"
+for k in catalog val3 test; do
+  python local_splade.py --fp16 --kind $k --out "$WORK/splade/$k.npz" > logs/splade_$k.log 2>&1
+done
+python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.03 --year-feature \
+       --splade-cat "$WORK/splade/catalog.npz" --splade-val "$WORK/splade/val3.npz" \
+       --splade-test "$WORK/splade/test.npz" \
+       --test-dumps "$WORK/full/r5_twdump_test.npz" "$WORK/full/r7_twdump_test.npz" \
+       --out-test "$WORK/full/r5y_twdump_test.npz" "$WORK/full/r7y_twdump_test.npz" > logs/content_ltr.log 2>&1
+$T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_test.npz" --w2 0.5 $META \
+        --k 30 --ret-out "$WORK/full/finy_ret.npz" --output outputs/final_y_noce.csv > logs/final_y.log 2>&1
+ln -sfn "$WORK/val/r3_cross" "$WORK/full/finy_cross"
+$P rerank   --split full --name finy --rerank-k 30       >> logs/final_y.log 2>&1
+$T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_test.npz" --w2 0.5 $META \
+        --k 30 --ce-ret "$WORK/full/finy_ret.npz" --ce "$WORK/full/finy_ce.npy" --ce-weight 1 \
+        --output "$OUT"                                  >> logs/final_y.log 2>&1
 python check_submission.py "$OUT"
 fi

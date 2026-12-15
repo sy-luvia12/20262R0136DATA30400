@@ -54,6 +54,43 @@ def add_splade(F, idx, q_mat, p_mat):
     return np.concatenate([F, extra.astype(np.float32)], 2)
 
 
+def review_year(reviews):
+    return float(np.mean([int(r["timestamp"]) for r in reviews])) / 1000 / 86400 / 365.25 + 1970
+
+
+def product_years(mode, catalog, train, item_index):
+    """Time-prediction model: when are a product's reviews written, judged from its catalog text?
+
+    Ridge regression on word and character TF-IDF of the product passage, target = mean review year
+    of the product's labeled review set (validation: the 16,000 training sets only). On the 4,000
+    held-out products: correlation 0.725, mean absolute error 1.63 years (target std 3.1 years).
+    """
+    from scipy.sparse import hstack
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.linear_model import Ridge
+    from dense_retrieval import product_passage
+
+    rows = list(range(len(train))) if mode == "test" else tm.make_split(train, 0.2, sl.SEED)[0]
+    texts = [product_passage(it) for it in catalog]
+    words = TfidfVectorizer(ngram_range=(1, 2), min_df=2, max_features=300_000, sublinear_tf=True)
+    chars = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=3, max_features=300_000,
+                            sublinear_tf=True)
+    lab = [texts[item_index[train[i]["item_id"]]] for i in rows]
+    words.fit(lab); chars.fit(lab)
+    X = hstack([words.transform(texts), chars.transform(texts)]).tocsr()
+    lab_idx = [item_index[train[i]["item_id"]] for i in rows]
+    model = Ridge(alpha=1.0).fit(X[lab_idx], [review_year(train[i]["reviews"]) for i in rows])
+    return model.predict(X)
+
+
+def add_years(F, idx, reviews, years):
+    qy = np.array([review_year(r) for r in reviews])[:, None]
+    diff = qy - years[idx]
+    gap = np.abs(diff)
+    extra = np.stack([gap, diff, gap - gap.min(1, keepdims=True)], 2)
+    return np.concatenate([F, extra.astype(np.float32)], 2)
+
+
 def features(d, reviews, cat, lex, K):
     q_dec, p_dec, p_top, top_level = cat
     q_prob = sl.softmax(q_dec, 0.1)
@@ -106,6 +143,7 @@ def main():
     ap.add_argument("--splade-cat", type=Path, help="local_splade.py catalog matrix (adds 3 SPLADE features)")
     ap.add_argument("--splade-val", type=Path, help="SPLADE matrix of the validation queries (dump order)")
     ap.add_argument("--splade-test", type=Path, help="SPLADE matrix of the test queries (dump order)")
+    ap.add_argument("--year-feature", action="store_true", help="add predicted-product-time features")
     ap.add_argument("--save-scores", type=Path, help="save the cross-fitted validation ranker scores")
     args = ap.parse_args()
     sl.seed_everything()
@@ -125,6 +163,8 @@ def main():
     idx, F = features(d, reviews, cat, lex, K)
     if args.splade_cat:
         F = add_splade(F, idx, args.splade_val, args.splade_cat)
+    if args.year_feature:
+        F = add_years(F, idx, reviews, product_years("val", catalog, train, item_index))
     gold, mask = d["gold"], d["mask"].astype(bool)
     print(f"gold in top-{K} dense: {np.mean((idx == gold[:, None]).any(1)):.4f}", flush=True)
 
@@ -159,11 +199,14 @@ def main():
         reviews, _ = sl.split_queries("test", train, test)
         known = sl.labeled_items("test", train, item_index, None)
         cat = sl.category_features("test", catalog, train, item_index, reviews, known)
+        test_years = product_years("test", catalog, train, item_index) if args.year_feature else None
         for path, out in zip(args.test_dumps, args.out_test):
             dt = dict(np.load(path))
             ti, TF = features(dt, reviews, cat, lex, K)
             if args.splade_cat:
                 TF = add_splade(TF, ti, args.splade_test, args.splade_cat)
+            if args.year_feature:
+                TF = add_years(TF, ti, reviews, test_years)
             st = zscore(model.predict(TF.reshape(-1, TF.shape[2])).reshape(len(ti), -1))
             np.savez(out, **fold_in(dt, st, lam, K))
             print(f"Saved {out} (lam {lam})", flush=True)
