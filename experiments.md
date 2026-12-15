@@ -395,3 +395,21 @@ batch 16, lr 2e-5, 2 epochs. T4 needed gradient checkpointing (OOM otherwise); ~
 The val model (trained on train split) and the full model (train+val) run in parallel, one per
 GPU. Inputs: the code kit and a private copy of the course data (catalog text cut to 400 words per
 field, reviews to the cleaned 80-word snippet plus timestamp — what the pipeline uses).
+
+Result (Kaggle run, 4h17m on T4 ×2; val model 2,000 steps, full model 2,500 steps):
+
+| Validation (4,000) | R@1 | R@10 | R@50 | R@200 |
+|---|---|---|---|---|
+| SPLADE zero-shot alone (§19) | – | 0.43675 | – | – |
+| SPLADE fine-tuned alone | 0.26875 | 0.55500 | 0.78475 | 0.91925 |
+
+As content-LTR features (year features on, same chain as §20):
+
+| SPLADE features from | best lam | R@10 all / twinned / untwinned |
+|---|---|---|
+| zero-shot | 0.03 | 0.70725 / 0.7680 / 0.6465 |
+| fine-tuned | 0.04 | 0.70600 / 0.7690 / 0.6430 |
+
+No gain: much better on its own, but inside the ranker it adds nothing over zero-shot SPLADE plus
+the BM25/store/title features, and the ranker only reorders the dense top 50 (gold in top 50:
+0.828), so SPLADE's extra recall is not used. Not submitted; the final file stays at 0.86071.
