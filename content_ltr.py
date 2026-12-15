@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import lightgbm  # noqa: F401  load before torch (via stack_ltr): two OpenMP runtimes segfault on macOS
 import numpy as np
 
 import stack_ltr as sl
@@ -33,6 +34,24 @@ from bm25_baseline import tokenize as bm25_tokenize
 
 FEATURES = ["cos_gap", "cos_rank", "bm25_gap", "bm25_rank", "cat_q_gap", "cat_dot_gap",
             "cat_top_match", "cat_l1_match", "store_hit", "num_overlap", "title_overlap"]
+
+
+def splade_scores(idx, q_mat, p_mat):
+    """SPLADE dot products of each query with its candidate products, shape (n, K)."""
+    import scipy.sparse as sparse
+    q_mat, p_mat = sparse.load_npz(q_mat), sparse.load_npz(p_mat).tocsr()
+    assert q_mat.shape[0] == len(idx)
+    out = np.zeros(idx.shape, dtype=np.float32)
+    for q in range(len(idx)):
+        out[q] = (p_mat[idx[q]] @ q_mat[q].T).toarray().ravel()
+    return out
+
+
+def add_splade(F, idx, q_mat, p_mat):
+    s = splade_scores(idx, q_mat, p_mat)
+    rank = (s[:, None, :] > s[:, :, None]).sum(2)
+    extra = np.stack([s - s.max(1, keepdims=True), rank, s / (s.max(1, keepdims=True) + 1e-6)], 2)
+    return np.concatenate([F, extra.astype(np.float32)], 2)
 
 
 def features(d, reviews, cat, lex, K):
@@ -84,6 +103,10 @@ def main():
     ap.add_argument("--cands", type=int, default=50)
     ap.add_argument("--lams", type=float, nargs="+", default=[0.0, 0.005, 0.01, 0.02, 0.04])
     ap.add_argument("--gammas", type=float, nargs=5, default=[4, 4, 4, 0, 0])
+    ap.add_argument("--splade-cat", type=Path, help="local_splade.py catalog matrix (adds 3 SPLADE features)")
+    ap.add_argument("--splade-val", type=Path, help="SPLADE matrix of the validation queries (dump order)")
+    ap.add_argument("--splade-test", type=Path, help="SPLADE matrix of the test queries (dump order)")
+    ap.add_argument("--save-scores", type=Path, help="save the cross-fitted validation ranker scores")
     args = ap.parse_args()
     sl.seed_everything()
     K = args.cands
@@ -100,6 +123,8 @@ def main():
     known = sl.labeled_items("val", train, item_index, d)
     cat = sl.category_features("val", catalog, train, item_index, reviews, known)
     idx, F = features(d, reviews, cat, lex, K)
+    if args.splade_cat:
+        F = add_splade(F, idx, args.splade_val, args.splade_cat)
     gold, mask = d["gold"], d["mask"].astype(bool)
     print(f"gold in top-{K} dense: {np.mean((idx == gold[:, None]).any(1)):.4f}", flush=True)
 
@@ -112,6 +137,8 @@ def main():
         te = np.flatnonzero(folds == f)
         s[te] = m.predict(F[te].reshape(-1, F.shape[2])).reshape(len(te), -1)
     s = zscore(s)
+    if args.save_scores:
+        np.save(args.save_scores, s)
     dense_only = np.take_along_axis(idx, np.argsort(-s, 1, kind="stable"), 1)
     print("content ranker alone R@10 all/twinned/untwinned",
           [round(float(x), 5) for x in tm.recall(dense_only, gold, mask)])
@@ -135,6 +162,8 @@ def main():
         for path, out in zip(args.test_dumps, args.out_test):
             dt = dict(np.load(path))
             ti, TF = features(dt, reviews, cat, lex, K)
+            if args.splade_cat:
+                TF = add_splade(TF, ti, args.splade_test, args.splade_cat)
             st = zscore(model.predict(TF.reshape(-1, TF.shape[2])).reshape(len(ti), -1))
             np.savez(out, **fold_in(dt, st, lam, K))
             print(f"Saved {out} (lam {lam})", flush=True)

@@ -335,3 +335,32 @@ Note the validation twins are 3-vs-2 reviews; on test both sides have 5 reviews 
 embedding is stronger, so the gain there is likely smaller still. Not submitted.
 Conclusion: with the current encoders, local post-processing is saturated; the next gains need
 another trained model (a second E5-large for a 3-way blend, or a stronger cross-encoder).
+
+## 19. Zero-shot SPLADE as a content feature (Mac; `local_splade.py`, `content_ltr.py --splade-*`)
+
+Checkpoint `naver/splade-cocondenser-ensembledistil` @ 49cf4c7b0db5b870a401ddf5e2669993ef3699c7.
+Model card: trained on MS MARCO passage ranking (base `Luyu/co-condenser-marco`), licence
+CC BY-NC-SA 4.0; no Amazon data is named. The paper (arXiv 2205.04733) distils from cross-encoder
+scores released with MS MARCO hard negatives; the teachers' own training data is not spelled out
+there. No fine-tuning: encoded on MPS in fp16 (fp16 vs fp32: max weight difference 0.009, same
+top-1 on a 512-item check). Validation queries use the first 3 reviews, as in the twin dumps.
+
+| Validation (4,000) | R@10 |
+|---|---|
+| BM25 (§0) | 0.25550 |
+| SPLADE zero-shot alone | 0.43675 |
+| r5 dense alone (product side, 3-review queries) | 0.60520 |
+| r5 dense + 0.5·SPLADE (z-scored, top-200) | 0.61920 |
+
+Gold-product coverage: top-50 dense 0.8280, SPLADE 0.6895, union 0.8675 (SPLADE-only 0.0395);
+top-200 dense 0.9490, union 0.9637.
+
+Full chain (`tune_meta` twin + content LTR, all / twinned / untwinned):
+
+| Content LTR features | best lam | R@10 |
+|---|---|---|
+| 11 features (§16; Mac rerun) | 0.02 | 0.6910 / 0.7570 / 0.6250 |
+| + SPLADE gap, rank, ratio | 0.02 | 0.6930 / 0.7580 / 0.6280 |
+
++0.002: SPLADE mostly repeats what the BM25, store and title-word features already give the
+ranker. Not submitted. Mac note: import lightgbm before torch (two OpenMP runtimes segfault).
