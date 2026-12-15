@@ -82,15 +82,16 @@ fi
 
 # 7. Content ranker (LightGBM LambdaRank over the top 50, cross-fitted on the 4,000 held-out sets)
 #    with two extra feature groups: zero-shot SPLADE match (gap, rank, ratio) and review time
-#    (a ridge model predicts each product's mean review year from its catalog text; features are
-#    the gap to the query's review year). Its score is folded into both dumps (lam 0.03), then the
+#    (a ridge model predicts each product's mean review year from its catalog text; products with a
+#    labeled review set use their observed year instead; features are the gap to the query's review
+#    year). Its score is folded into both dumps (lam 0.04), then the
 #    stage-6 blend and cross-encoder rerank run again on the new candidates.
 if stage 7; then
 mkdir -p "$WORK/splade"
 for k in catalog val3 test; do
   python local_splade.py --fp16 --kind $k --out "$WORK/splade/$k.npz" > logs/splade_$k.log 2>&1
 done
-python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.03 --year-feature \
+python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
        --splade-cat "$WORK/splade/catalog.npz" --splade-val "$WORK/splade/val3.npz" \
        --splade-test "$WORK/splade/test.npz" \
        --test-dumps "$WORK/full/r5_twdump_test.npz" "$WORK/full/r7_twdump_test.npz" \

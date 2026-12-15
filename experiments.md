@@ -425,3 +425,18 @@ Using the fine-tuned SPLADE for candidates instead (validation, r5 dump):
   (lam 0.03) vs 0.70725 without fusion — the ranker already captured the same signal.
 
 Not submitted.
+
+## 22. Observed review year for labeled products (`content_ltr.py --year-actual`)
+
+Products with a labeled review set (validation: 16,000 training sets + reviews 4-5 of the twinned
+held-out queries, the same sets tune_meta uses; test: all 20,000 training sets) get their observed
+mean review year instead of the ridge prediction.
+
+| | best lam | R@10 all / twinned / untwinned |
+|---|---|---|
+| predicted years only (§20) | 0.03 | 0.70725 / 0.7680 / 0.6465 |
+| + observed years, run 1 | 0.04 | 0.71150 / 0.7725 / 0.6505 |
+| + observed years, run 2 (wider lam grid) | 0.04 | 0.70800 / 0.7685 / 0.6475 |
+
+LightGBM runs differ by ~0.003, so validation alone could not settle it. **Kaggle public 0.86151**
+(from 0.86071, +0.0008); now the final file and run_all.sh stage 7.

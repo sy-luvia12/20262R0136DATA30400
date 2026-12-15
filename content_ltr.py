@@ -83,6 +83,27 @@ def product_years(mode, catalog, train, item_index):
     return model.predict(X)
 
 
+def actual_years(mode, train, item_index, years):
+    """Replace the predicted year by the observed one for products with a labeled review set.
+
+    Same labeled sets as tune_meta.build_meta: in validation the 16,000 training sets plus reviews 4-5
+    of the twinned held-out queries; in test all 20,000 training sets.
+    """
+    import random
+    out = years.copy()
+    if mode == "test":
+        sets = [(q["item_id"], q["reviews"]) for q in train]
+    else:
+        train_idx, valid_idx = tm.make_split(train, 0.2, sl.SEED)
+        eval_q = [train[i] for i in valid_idx]
+        twinned = set(random.Random(sl.SEED).sample(range(len(eval_q)), len(eval_q) // 2))
+        sets = [(train[i]["item_id"], train[i]["reviews"]) for i in train_idx]
+        sets += [(eval_q[n]["item_id"], eval_q[n]["reviews"][3:5]) for n in sorted(twinned)]
+    for item, revs in sets:
+        out[item_index[item]] = review_year(revs)
+    return out
+
+
 def add_years(F, idx, reviews, years):
     qy = np.array([review_year(r) for r in reviews])[:, None]
     diff = qy - years[idx]
@@ -144,6 +165,8 @@ def main():
     ap.add_argument("--splade-val", type=Path, help="SPLADE matrix of the validation queries (dump order)")
     ap.add_argument("--splade-test", type=Path, help="SPLADE matrix of the test queries (dump order)")
     ap.add_argument("--year-feature", action="store_true", help="add predicted-product-time features")
+    ap.add_argument("--year-actual", action="store_true",
+                    help="with --year-feature: use the observed review year for labeled products")
     ap.add_argument("--save-scores", type=Path, help="save the cross-fitted validation ranker scores")
     args = ap.parse_args()
     sl.seed_everything()
@@ -164,7 +187,10 @@ def main():
     if args.splade_cat:
         F = add_splade(F, idx, args.splade_val, args.splade_cat)
     if args.year_feature:
-        F = add_years(F, idx, reviews, product_years("val", catalog, train, item_index))
+        years = product_years("val", catalog, train, item_index)
+        if args.year_actual:
+            years = actual_years("val", train, item_index, years)
+        F = add_years(F, idx, reviews, years)
     gold, mask = d["gold"], d["mask"].astype(bool)
     print(f"gold in top-{K} dense: {np.mean((idx == gold[:, None]).any(1)):.4f}", flush=True)
 
@@ -200,6 +226,8 @@ def main():
         known = sl.labeled_items("test", train, item_index, None)
         cat = sl.category_features("test", catalog, train, item_index, reviews, known)
         test_years = product_years("test", catalog, train, item_index) if args.year_feature else None
+        if args.year_feature and args.year_actual:
+            test_years = actual_years("test", train, item_index, test_years)
         for path, out in zip(args.test_dumps, args.out_test):
             dt = dict(np.load(path))
             ti, TF = features(dt, reviews, cat, lex, K)
