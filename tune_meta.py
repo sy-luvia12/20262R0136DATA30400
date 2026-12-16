@@ -206,6 +206,8 @@ def main():
     ap.add_argument("--pseudo-threshold", type=float, default=0.8)
     ap.add_argument("--dump2", type=Path, help="second model's dump to blend with (test mode)")
     ap.add_argument("--w2", type=float, default=0.5, help="weight of --dump2 in the blend")
+    ap.add_argument("--dump3", type=Path, help="third model's dump, blended after --dump2 (test mode)")
+    ap.add_argument("--w3", type=float, default=0.33, help="weight of --dump3 in the blend")
     ap.add_argument("--absent-delta", type=float, default=0.0,
                     help="penalty for labeled products whose labeled set is not near the query")
     ap.add_argument("--absent-top", type=int, default=50)
@@ -269,6 +271,12 @@ def main():
         i2, s2 = twin_scores(d2, q_meta, t_meta, args.beta, args.temp, args.gammas, args.twin_col)
         s2 = absent_twin_penalty(d2, i2, s2, args.absent_delta, args.absent_top)
         i, s = blend((i, s), (i2, s2), args.w2)
+    if args.dump3:
+        d3 = dict(np.load(args.dump3))
+        assert list(d3["qid"]) == qids
+        i3, s3 = twin_scores(d3, q_meta, t_meta, args.beta, args.temp, args.gammas, args.twin_col)
+        s3 = absent_twin_penalty(d3, i3, s3, args.absent_delta, args.absent_top)
+        i, s = blend((i, s), (i3, s3), args.w3)
     i, s = i[:, :args.k], s[:, :args.k]
     if args.ret_out:
         np.savez(args.ret_out, eval_idx=i.astype(np.int32), eval_score=s.astype(np.float32), eval_qid=np.array(qids))
@@ -289,7 +297,7 @@ def main():
             add[q] = [low if v is None else v for v in row]
         print(f"cross-encoder scores missing for {missing / i.size:.2%} of pairs", flush=True)
         s = s + args.ce_weight * 0.02 * add
-    twin_lists = [d["tw_idx"]] + ([d2["tw_idx"]] if args.dump2 else [])
+    twin_lists = [d["tw_idx"]] + ([d2["tw_idx"]] if args.dump2 else []) + ([d3["tw_idx"]] if args.dump3 else [])
     for setting in args.late_absent:
         top_m, delta = setting.split(":")
         si = late_absent(d["item_of_t"], twin_lists, i, s, float(delta), int(top_m))

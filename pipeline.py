@@ -112,6 +112,8 @@ def train_encoder(args):
     tokenizer, model = load_bi_encoder(None, args.cache_dir)
     model.gradient_checkpointing_enable()
     model.train()
+    # --data-parallel: split each batch over all visible GPUs (e.g. Kaggle T4 x2); same loss
+    fwd = torch.nn.DataParallel(model) if args.data_parallel and torch.cuda.device_count() > 1 else model
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=0.01)
     scaler = torch.amp.GradScaler("cuda", enabled=AMP_DTYPE == torch.float16)
     steps_per_epoch = len(queries) // args.batch_size
@@ -158,8 +160,8 @@ def train_encoder(args):
                                   padding=True, truncation=True, return_tensors="pt").to("cuda")
                 p_tok = tokenizer(["passage: " + passages[i] for i in items], max_length=args.max_product_length,
                                   padding=True, truncation=True, return_tensors="pt").to("cuda")
-                q = dr.pooled_embeddings(model, q_tok)
-                p = dr.pooled_embeddings(model, p_tok)
+                q = dr.pooled_embeddings(fwd, q_tok)
+                p = dr.pooled_embeddings(fwd, p_tok)
             if scaler.is_enabled():  # fp16: similarities and losses in fp32
                 q, p = q.float(), p.float()
             logits = q @ p.T / args.temperature
@@ -177,7 +179,7 @@ def train_encoder(args):
                     halves[0].append(dr.review_query({"reviews": reviews[:3]}, args.words_per_review))
                     halves[1].append(dr.review_query({"reviews": reviews[3:]}, args.words_per_review))
                 with torch.autocast("cuda", dtype=AMP_DTYPE):
-                    a, b = (dr.pooled_embeddings(model, tokenizer(["query: " + t for t in half],
+                    a, b = (dr.pooled_embeddings(fwd, tokenizer(["query: " + t for t in half],
                             max_length=args.max_query_length, padding=True, truncation=True,
                             return_tensors="pt").to("cuda")) for half in halves)
                 if scaler.is_enabled():
@@ -652,6 +654,7 @@ def main():
     p.add_argument("--ckpt-every", type=int, default=300)
     p.add_argument("--base-revision", default=None)
     p.add_argument("--amp", choices=("bf16", "fp16"), default="bf16")
+    p.add_argument("--data-parallel", action="store_true")
     p.add_argument("--twin-betas", type=float, nargs="+", default=[1.0])
     p.add_argument("--twin-temps", type=float, nargs="+", default=[0.02])
     p.add_argument("--twin-gammas", type=float, nargs="+", default=[0.0],
