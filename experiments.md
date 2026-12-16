@@ -477,3 +477,20 @@ cross-encoder pairs (46,925) were scored with `local_ce_fill.py` on a Kaggle GPU
 overlapping pairs: corr 0.99999). Top-1 agrees with the current final file on 93% of queries.
 **Kaggle public 0.86151, identical to the current best**: the validation gain did not carry over.
 Not adopted; the final file and run_all.sh stay as in §22.
+
+## 25. Jina-ColBERT v1 (`colbert_rerank.py --model jina`)
+
+`jinaai/jina-colbert-v1-en` (Apache-2.0; ColBERTv2 recipe on MS MARCO, JinaBERT backbone pretrained
+on C4; ALiBi positions, so documents up to 1024 tokens instead of 300; pinned revisions of the
+checkpoint and of the remote backbone code). jina-colbert-v2 was not used: its card documents no
+training data. Zero-shot over the validation top 50: R@1 0.1285 / R@10 0.4215 (ColBERTv2 0.0798 /
+0.346; correlation of the two z-scored scores 0.87). As ranker features (Kaggle CPU, full data):
+
+| ColBERT features | lam 0.03 | lam 0.04 | lam 0.05 |
+|---|---|---|---|
+| none (§24) | 0.70825 | 0.7095 | 0.70925 |
+| ColBERTv2 (§24) | 0.7145 | 0.7155 | 0.714 |
+| Jina only | 0.707 | 0.70875 | 0.7075 |
+| ColBERTv2 + Jina | 0.7105 | 0.7125 | 0.712 |
+
+The stronger zero-shot score adds nothing on top of the ranker. Not submitted.

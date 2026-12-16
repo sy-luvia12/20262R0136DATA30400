@@ -197,8 +197,10 @@ def main():
     ap.add_argument("--splade-cat", type=Path, help="local_splade.py catalog matrix (adds 3 SPLADE features)")
     ap.add_argument("--splade-val", type=Path, help="SPLADE matrix of the validation queries (dump order)")
     ap.add_argument("--splade-test", type=Path, help="SPLADE matrix of the test queries (dump order)")
-    ap.add_argument("--colbert-val", type=Path, help="colbert_rerank.py scores of the validation dump")
-    ap.add_argument("--colbert-test", type=Path, nargs="*", default=[], help="colbert scores, one per test dump")
+    ap.add_argument("--colbert-val", type=Path, nargs="*", default=[],
+                    help="colbert_rerank.py scores of the validation dump, one file per model")
+    ap.add_argument("--colbert-test", type=Path, nargs="*", default=[],
+                    help="colbert scores per test dump, model-major (model 1: dump 1, dump 2, ...; model 2: ...)")
     ap.add_argument("--year-feature", action="store_true", help="add predicted-product-time features")
     ap.add_argument("--year-actual", action="store_true",
                     help="with --year-feature: use the observed review year for labeled products")
@@ -226,8 +228,8 @@ def main():
     idx, F = features(d, reviews, cat, lex, K)
     if args.splade_cat:
         F = add_splade(F, idx, args.splade_val, args.splade_cat)
-    if args.colbert_val:
-        F = add_score(F, np.load(args.colbert_val)[:, :K])
+    for path in args.colbert_val:
+        F = add_score(F, np.load(path)[:, :K])
     if args.year_feature:
         years = product_years("val", catalog, train, item_index)
         if args.year_actual:
@@ -272,15 +274,14 @@ def main():
         test_years = product_years("test", catalog, train, item_index) if args.year_feature else None
         if args.year_feature and args.year_actual:
             test_years = actual_years("test", train, item_index, test_years)
-        if args.colbert_val:
-            assert len(args.colbert_test) == len(args.test_dumps)
+        assert len(args.colbert_test) == len(args.colbert_val) * len(args.test_dumps)
         for n, (path, out) in enumerate(zip(args.test_dumps, args.out_test)):
             dt = dict(np.load(path))
             ti, TF = features(dt, reviews, cat, lex, K)
             if args.splade_cat:
                 TF = add_splade(TF, ti, args.splade_test, args.splade_cat)
-            if args.colbert_val:
-                TF = add_score(TF, np.load(args.colbert_test[n])[:, :K])
+            for m in range(len(args.colbert_val)):
+                TF = add_score(TF, np.load(args.colbert_test[m * len(args.test_dumps) + n])[:, :K])
             if args.year_feature:
                 TF = add_years(TF, ti, reviews, test_years)
                 if args.year_range:

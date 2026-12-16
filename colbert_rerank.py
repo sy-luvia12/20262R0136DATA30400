@@ -1,7 +1,12 @@
-"""Zero-shot ColBERTv2 late-interaction scores for the top-K candidates of twin dumps (MPS/CUDA/CPU).
+"""Zero-shot ColBERT late-interaction scores for the top-K candidates of twin dumps (MPS/CUDA/CPU).
 
-Checkpoint colbert-ir/colbertv2.0 (MIT licence; ColBERTv2, arXiv:2112.01488, trained on MS MARCO
-passage ranking), pinned below. No fine-tuning. Query = the review text used by the dumps, document
+Checkpoints (pinned below, no fine-tuning):
+  --model colbertv2  colbert-ir/colbertv2.0 (MIT; ColBERTv2, arXiv:2112.01488; BERT-base trained on
+                     MS MARCO passage ranking)
+  --model jina       jinaai/jina-colbert-v1-en (Apache-2.0; same ColBERTv2 recipe on MS MARCO passage
+                     ranking, backbone jina-bert-v2-base-en from Jina Embeddings 2, arXiv:2310.19923,
+                     pretrained on C4). ALiBi positions, so documents can go past 512 tokens.
+ Query = the review text used by the dumps, document
 = product_passage(). Score = sum over query tokens of the max cosine with any document token (MaxSim).
 
 Instead of storing token matrices for the whole catalog, every product that appears in some
@@ -23,26 +28,37 @@ import numpy as np
 import torch
 from huggingface_hub import hf_hub_download
 from safetensors.torch import load_file
-from transformers import AutoTokenizer, BertConfig, BertModel
+from transformers import AutoConfig, AutoModel, AutoTokenizer, BertConfig, BertModel
 
 import dense_retrieval as dr
 import pipeline as pl
 import stack_ltr as sl
 
-MODEL = "colbert-ir/colbertv2.0"
-REVISION = "c1e84128e85ef755c096a95bdb06b47793b13acf"
+MODELS = {
+    "colbertv2": ("colbert-ir/colbertv2.0", "c1e84128e85ef755c096a95bdb06b47793b13acf"),
+    "jina": ("jinaai/jina-colbert-v1-en", "31bb5a4d063a793f4aaaf6ecb9bf4ef1879ddf7d"),
+}
+JINA_CODE_REVISION = "f3ec4cf7de7e561007f27c9efc7148b0bd713f81"  # jinaai/jina-bert-implementation
 Q_MARKER, D_MARKER = "[unused0]", "[unused1]"
 
 
 class ColBERT(torch.nn.Module):
-    def __init__(self):
+    def __init__(self, name):
         super().__init__()
-        self.bert = BertModel(BertConfig.from_pretrained(MODEL, revision=REVISION), add_pooling_layer=False)
+        model, revision = MODELS[name]
+        if name == "jina":
+            config = AutoConfig.from_pretrained(model, revision=revision, trust_remote_code=True,
+                                                code_revision=JINA_CODE_REVISION)
+            self.bert = AutoModel.from_config(config, trust_remote_code=True, code_revision=JINA_CODE_REVISION)
+        else:
+            self.bert = BertModel(BertConfig.from_pretrained(model, revision=revision), add_pooling_layer=False)
         self.linear = torch.nn.Linear(768, 128, bias=False)
-        state = load_file(hf_hub_download(MODEL, "model.safetensors", revision=REVISION))
+        state = load_file(hf_hub_download(model, "model.safetensors", revision=revision))
         missing, unexpected = self.load_state_dict(state, strict=False)
-        assert not [k for k in missing if not k.startswith("bert.pooler")], missing
-        assert not [k for k in unexpected if not k.startswith(("bert.pooler", "bert.embeddings.position_ids"))], unexpected
+        ok = ("bert.pooler", "bert.embeddings.position_ids")
+        assert not [k for k in missing if not k.startswith(ok)], missing
+        assert not [k for k in unexpected if not k.startswith(ok)], unexpected
+        print(f"loaded {model}@{revision[:8]}: {len(state)} tensors", flush=True)
 
     def forward(self, ids, mask):
         h = self.linear(self.bert(input_ids=ids, attention_mask=mask).last_hidden_state)
@@ -68,6 +84,7 @@ def encode(model, tok, texts, marker, max_length, device, batch_size):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--mode", choices=("val", "test"), required=True)
+    p.add_argument("--model", choices=tuple(MODELS), default="colbertv2")
     p.add_argument("--dumps", type=Path, nargs="+", required=True)
     p.add_argument("--out", type=Path, nargs="+", required=True)
     p.add_argument("--data-dir", type=Path, default=Path("data"))
@@ -80,8 +97,9 @@ def main():
     assert len(args.dumps) == len(args.out)
 
     device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
-    tok = AutoTokenizer.from_pretrained(MODEL, revision=REVISION)
-    model = ColBERT().to(device).eval()
+    tok = AutoTokenizer.from_pretrained(MODELS[args.model][0], revision=MODELS[args.model][1])
+    tok.model_max_length = max(args.query_length, args.doc_length)
+    model = ColBERT(args.model).to(device).eval()
     if device != "cpu":
         model = model.half()
     catalog, train, test = pl.load_data(args.data_dir)
