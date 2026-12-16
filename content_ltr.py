@@ -48,7 +48,11 @@ def splade_scores(idx, q_mat, p_mat):
 
 
 def add_splade(F, idx, q_mat, p_mat):
-    s = splade_scores(idx, q_mat, p_mat)
+    return add_score(F, splade_scores(idx, q_mat, p_mat))
+
+
+def add_score(F, s):
+    """Three features from an extra per-candidate score: gap to the best, rank, ratio to the best."""
     rank = (s[:, None, :] > s[:, :, None]).sum(2)
     extra = np.stack([s - s.max(1, keepdims=True), rank, s / (s.max(1, keepdims=True) + 1e-6)], 2)
     return np.concatenate([F, extra.astype(np.float32)], 2)
@@ -102,6 +106,35 @@ def actual_years(mode, train, item_index, years):
     for item, revs in sets:
         out[item_index[item]] = review_year(revs)
     return out
+
+
+def review_years(reviews):
+    return np.array([int(r["timestamp"]) for r in reviews]) / 1000 / 86400 / 365.25 + 1970
+
+
+def add_year_range(F, idx, reviews, years):
+    """Spread of the query's review dates against the product year (defined for every product)."""
+    ys = [review_years(r) for r in reviews]
+    lo = np.array([y.min() for y in ys])[:, None] - years[idx]
+    hi = np.array([y.max() for y in ys])[:, None] - years[idx]
+    far = np.stack([(np.abs(y[None, :] - years[idx[q]][:, None]) > 2).sum(1) for q, y in enumerate(ys)])
+    extra = np.stack([lo, hi, far], 2)
+    return np.concatenate([F, extra.astype(np.float32)], 2)
+
+
+def fit_avg(idx, F, gold, rows, seeds):
+    """LambdaRank fits with different seeds; predictions are averaged after per-query z-scoring."""
+    models = []
+    for k in range(seeds):
+        m = sl.ranker()
+        m.set_params(random_state=sl.SEED + k)
+        models.append(sl.fit(m, idx, F, gold, rows))
+    return models
+
+
+def predict_avg(models, F):
+    flat = F.reshape(-1, F.shape[2])
+    return np.mean([zscore(m.predict(flat).reshape(F.shape[0], -1)) for m in models], 0)
 
 
 def add_years(F, idx, reviews, years):
@@ -164,9 +197,16 @@ def main():
     ap.add_argument("--splade-cat", type=Path, help="local_splade.py catalog matrix (adds 3 SPLADE features)")
     ap.add_argument("--splade-val", type=Path, help="SPLADE matrix of the validation queries (dump order)")
     ap.add_argument("--splade-test", type=Path, help="SPLADE matrix of the test queries (dump order)")
+    ap.add_argument("--colbert-val", type=Path, help="colbert_rerank.py scores of the validation dump")
+    ap.add_argument("--colbert-test", type=Path, nargs="*", default=[], help="colbert scores, one per test dump")
     ap.add_argument("--year-feature", action="store_true", help="add predicted-product-time features")
     ap.add_argument("--year-actual", action="store_true",
                     help="with --year-feature: use the observed review year for labeled products")
+    ap.add_argument("--year-range", action="store_true",
+                    help="with --year-feature: add earliest/latest query review vs product year")
+    ap.add_argument("--seeds", type=int, default=1, help="average this many ranker seeds")
+    ap.add_argument("--test-scores", type=Path, nargs="*", default=[],
+                    help="also save the raw z-scored test ranker scores (n, cands), one .npy per test dump")
     ap.add_argument("--save-scores", type=Path, help="save the cross-fitted validation ranker scores")
     args = ap.parse_args()
     sl.seed_everything()
@@ -186,11 +226,15 @@ def main():
     idx, F = features(d, reviews, cat, lex, K)
     if args.splade_cat:
         F = add_splade(F, idx, args.splade_val, args.splade_cat)
+    if args.colbert_val:
+        F = add_score(F, np.load(args.colbert_val)[:, :K])
     if args.year_feature:
         years = product_years("val", catalog, train, item_index)
         if args.year_actual:
             years = actual_years("val", train, item_index, years)
         F = add_years(F, idx, reviews, years)
+        if args.year_range:
+            F = add_year_range(F, idx, reviews, years)
     gold, mask = d["gold"], d["mask"].astype(bool)
     print(f"gold in top-{K} dense: {np.mean((idx == gold[:, None]).any(1)):.4f}", flush=True)
 
@@ -199,9 +243,9 @@ def main():
     np.random.RandomState(sl.SEED).shuffle(folds)
     s = np.zeros(idx.shape)
     for f in range(5):
-        m = sl.fit(sl.ranker(), idx, F, gold, np.flatnonzero((folds != f) & ~mask))
+        ms = fit_avg(idx, F, gold, np.flatnonzero((folds != f) & ~mask), args.seeds)
         te = np.flatnonzero(folds == f)
-        s[te] = m.predict(F[te].reshape(-1, F.shape[2])).reshape(len(te), -1)
+        s[te] = predict_avg(ms, F[te])
     s = zscore(s)
     if args.save_scores:
         np.save(args.save_scores, s)
@@ -221,21 +265,29 @@ def main():
         np.savez(args.out_val, **fold_in(d, s, lam, K))
 
     if args.test_dumps:
-        model = sl.fit(sl.ranker(), idx, F, gold, np.flatnonzero(~mask))
+        models = fit_avg(idx, F, gold, np.flatnonzero(~mask), args.seeds)
         reviews, _ = sl.split_queries("test", train, test)
         known = sl.labeled_items("test", train, item_index, None)
         cat = sl.category_features("test", catalog, train, item_index, reviews, known)
         test_years = product_years("test", catalog, train, item_index) if args.year_feature else None
         if args.year_feature and args.year_actual:
             test_years = actual_years("test", train, item_index, test_years)
-        for path, out in zip(args.test_dumps, args.out_test):
+        if args.colbert_val:
+            assert len(args.colbert_test) == len(args.test_dumps)
+        for n, (path, out) in enumerate(zip(args.test_dumps, args.out_test)):
             dt = dict(np.load(path))
             ti, TF = features(dt, reviews, cat, lex, K)
             if args.splade_cat:
                 TF = add_splade(TF, ti, args.splade_test, args.splade_cat)
+            if args.colbert_val:
+                TF = add_score(TF, np.load(args.colbert_test[n])[:, :K])
             if args.year_feature:
                 TF = add_years(TF, ti, reviews, test_years)
-            st = zscore(model.predict(TF.reshape(-1, TF.shape[2])).reshape(len(ti), -1))
+                if args.year_range:
+                    TF = add_year_range(TF, ti, reviews, test_years)
+            st = zscore(predict_avg(models, TF))
+            if args.test_scores:
+                np.save(args.test_scores[n], st.astype(np.float32))
             np.savez(out, **fold_in(dt, st, lam, K))
             print(f"Saved {out} (lam {lam})", flush=True)
 

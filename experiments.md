@@ -447,3 +447,33 @@ SPLADE dot product between the query (first 3 reviews) and each of its 512 candi
 sets, z-scored per query and added to the E5 twin cosine (× w × row std of the cosine):
 w 0 / 0.2 / 0.4 / 0.7 / 1.0 → R@10 0.6795 / 0.6790 / 0.67775 / 0.67875 / 0.6755. No gain: E5
 twin matching already captures it. Dropped.
+
+## 24. Ranker seed averaging, review-date range, input truncation, ColBERTv2
+
+**Seed averaging** (`content_ltr.py --seeds 5`, mean of z-scored rankers with different seeds),
+validation lam 0.03 / 0.04 / 0.05 / 0.06 → R@10 0.709 / 0.7115 / 0.71175 / 0.7125: inside the
+±0.003 LightGBM noise. Not adopted. The **review-date range** run (`--year-range`: query min/max year
+minus product year, count of reviews more than two years away) was stopped before it finished
+(laptop load) and was not retried.
+
+**Truncation check.** Product passages at 384 tokens: median 274 tokens, p90 530, 26.4% truncated
+(those lose 159 tokens on average). Queries (80 words per review, 512 tokens): 1.5% truncated.
+A tail-view embedding (`tail_embed.py`: title/store prefix + last tokens) was written but not run,
+because the fine-tuned E5-large (1.3 GB) would have to be uploaded to Kaggle.
+
+**ColBERTv2** (`colbert_rerank.py`, `colbert-ir/colbertv2.0`, MIT licence, MS MARCO, pinned
+revision; run zero-shot on a Kaggle GPU). MaxSim between the query (256 tokens) and each top-50
+product (300 tokens). Alone it is weak (val R@10 0.346 over the top 50 vs 0.605 for the dense
+score), but as a ranker feature (gap to best, rank, ratio) it helps, run on Kaggle CPU with the
+full course data:
+
+| | ranker alone | lam 0.03 | lam 0.04 | lam 0.05 | lam 0.06 |
+|---|---|---|---|---|---|
+| without ColBERT | 0.662 | 0.70825 | 0.7095 | 0.70925 | 0.707 |
+| with ColBERT | 0.66875 | 0.7145 | 0.7155 | 0.714 | 0.7125 |
+
++0.006 at every lam (a second run: 0.714 at lam 0.04). Test chain as in §20; the missing
+cross-encoder pairs (46,925) were scored with `local_ce_fill.py` on a Kaggle GPU (check on 2,000
+overlapping pairs: corr 0.99999). Top-1 agrees with the current final file on 93% of queries.
+**Kaggle public 0.86151, identical to the current best**: the validation gain did not carry over.
+Not adopted; the final file and run_all.sh stay as in §22.
