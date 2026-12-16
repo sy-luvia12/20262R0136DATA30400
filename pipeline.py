@@ -30,6 +30,7 @@ from transformers import AutoModel, AutoModelForSequenceClassification, AutoToke
 import dense_retrieval as dr
 
 MODEL_NAME = dr.MODEL_NAME
+AMP_DTYPE = torch.bfloat16  # --amp fp16 for GPUs without bfloat16 (e.g. Kaggle T4); adds loss scaling
 MODEL_REVISION = dr.MODEL_REVISION
 
 
@@ -75,7 +76,7 @@ def embed(texts, prefix, tokenizer, model, max_length, batch_size=256):
     model.eval()
     order = np.argsort([-len(t) for t in texts])  # length bucketing for speed
     out = torch.empty((len(texts), model.config.hidden_size), dtype=torch.float16, device="cuda")
-    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+    with torch.inference_mode(), torch.autocast("cuda", dtype=AMP_DTYPE):
         for start in range(0, len(texts), batch_size):
             idx = order[start:start + batch_size]
             tokens = tokenizer([prefix + texts[i] for i in idx], max_length=max_length,
@@ -112,6 +113,7 @@ def train_encoder(args):
     model.gradient_checkpointing_enable()
     model.train()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=0.01)
+    scaler = torch.amp.GradScaler("cuda", enabled=AMP_DTYPE == torch.float16)
     steps_per_epoch = len(queries) // args.batch_size
     total = steps_per_epoch * args.epochs
     warmup = max(1, int(0.06 * total))
@@ -125,6 +127,8 @@ def train_encoder(args):
         model.load_state_dict(resume["model"])
         optimizer.load_state_dict(resume["optimizer"])
         scheduler.load_state_dict(resume["scheduler"])
+        if "scaler" in resume:
+            scaler.load_state_dict(resume["scaler"])
         torch.set_rng_state(resume["torch_rng"])
         torch.cuda.set_rng_state(resume["cuda_rng"])
         step = resume["step"]
@@ -149,13 +153,15 @@ def train_encoder(args):
                     choice = rng.choice(pool) if pool else rng.randrange(len(passages))
                     taken.add(choice)
                     items.append(choice)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast("cuda", dtype=AMP_DTYPE):
                 q_tok = tokenizer(["query: " + queries[i] for i in batch], max_length=args.max_query_length,
                                   padding=True, truncation=True, return_tensors="pt").to("cuda")
                 p_tok = tokenizer(["passage: " + passages[i] for i in items], max_length=args.max_product_length,
                                   padding=True, truncation=True, return_tensors="pt").to("cuda")
                 q = dr.pooled_embeddings(model, q_tok)
                 p = dr.pooled_embeddings(model, p_tok)
+            if scaler.is_enabled():  # fp16: similarities and losses in fp32
+                q, p = q.float(), p.float()
             logits = q @ p.T / args.temperature
             labels = torch.arange(len(batch), device="cuda")
             loss = F.cross_entropy(logits, labels)
@@ -170,17 +176,21 @@ def train_encoder(args):
                     rng.shuffle(reviews)
                     halves[0].append(dr.review_query({"reviews": reviews[:3]}, args.words_per_review))
                     halves[1].append(dr.review_query({"reviews": reviews[3:]}, args.words_per_review))
-                with torch.autocast("cuda", dtype=torch.bfloat16):
+                with torch.autocast("cuda", dtype=AMP_DTYPE):
                     a, b = (dr.pooled_embeddings(model, tokenizer(["query: " + t for t in half],
                             max_length=args.max_query_length, padding=True, truncation=True,
                             return_tensors="pt").to("cuda")) for half in halves)
+                if scaler.is_enabled():
+                    a, b = a.float(), b.float()
                 pair_logits = a @ b.T / args.temperature
                 loss = loss + args.pair_weight * 0.5 * (F.cross_entropy(pair_logits, labels)
                                                         + F.cross_entropy(pair_logits.T, labels))
             optimizer.zero_grad(set_to_none=True)
-            loss.backward()
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
+            scaler.step(optimizer)
+            scaler.update()
             scheduler.step()
             step += 1
             running += loss.item()
@@ -190,7 +200,7 @@ def train_encoder(args):
                 running = 0.0
             if args.ckpt_every and step % args.ckpt_every == 0 and step < total:
                 torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
-                            "scheduler": scheduler.state_dict(), "torch_rng": torch.get_rng_state(),
+                            "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(), "torch_rng": torch.get_rng_state(),
                             "cuda_rng": torch.cuda.get_rng_state(), "py_rng": rng.getstate(),
                             "step": step, "epoch": epoch, "order": order,
                             "start": start + args.batch_size}, str(ckpt_path) + ".tmp")
@@ -411,7 +421,7 @@ def train_cross(args):
                 for item in [index[train_q[i]["item_id"]], *negs]:
                     q_text.append(queries[i])
                     p_text.append(passages[item])
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast("cuda", dtype=AMP_DTYPE):
                 logits = ce_logits(model, pair_tokens(tokenizer, q_text, p_text, args)).float()
             logits = logits.view(-1, group)
             loss = F.cross_entropy(logits, torch.zeros(len(logits), dtype=torch.long, device="cuda"))
@@ -454,7 +464,7 @@ def cross_scores(tokenizer, model, queries, passages, cand, args):
     scores = np.zeros(cand.shape, dtype=np.float32)
     pairs = [(q, j) for q in range(len(queries)) for j in range(args.rerank_k)]
     started = time.time()
-    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+    with torch.inference_mode(), torch.autocast("cuda", dtype=AMP_DTYPE):
         for start in range(0, len(pairs), args.ce_infer_batch):
             chunk = pairs[start:start + args.ce_infer_batch]
             tokens = pair_tokens(tokenizer, [queries[q] for q, _ in chunk],
@@ -641,6 +651,7 @@ def main():
     p.add_argument("--base-model", default=None)
     p.add_argument("--ckpt-every", type=int, default=300)
     p.add_argument("--base-revision", default=None)
+    p.add_argument("--amp", choices=("bf16", "fp16"), default="bf16")
     p.add_argument("--twin-betas", type=float, nargs="+", default=[1.0])
     p.add_argument("--twin-temps", type=float, nargs="+", default=[0.02])
     p.add_argument("--twin-gammas", type=float, nargs="+", default=[0.0],
@@ -650,7 +661,8 @@ def main():
     p.add_argument("--twin-nulls", type=float, nargs="+", default=[-1.0],
                    help="cosine level of the 'no twin' option; negative disables it")
     args = p.parse_args()
-    global MODEL_NAME, MODEL_REVISION
+    global MODEL_NAME, MODEL_REVISION, AMP_DTYPE
+    AMP_DTYPE = torch.float16 if args.amp == "fp16" else torch.bfloat16
     if args.base_model:  # e.g. intfloat/e5-large, pinned to a commit for reproducibility
         MODEL_NAME, MODEL_REVISION = args.base_model, args.base_revision
     dr.seed_everything(args.seed)

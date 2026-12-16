@@ -494,3 +494,27 @@ training data. Zero-shot over the validation top 50: R@1 0.1285 / R@10 0.4215 (C
 | ColBERTv2 + Jina | 0.7105 | 0.7125 | 0.712 |
 
 The stronger zero-shot score adds nothing on top of the ranker. Not submitted.
+
+## 26. Late adjustment for labeled products (`tune_meta.py --late-absent TOP:DELTA`)
+
+Test diagnostics on the final file: a labeled (training) product is top-1 for 60% of queries and
+fills 3.3 of the 10 slots, 1.1 of them for products whose labeled review set is not among the
+query's top 10 twins (r5 or r7). Hypothesis: those slots are wasted. After the cross-encoder,
+subtract DELTA from labeled products whose set is outside the top TOP twins of both dumps
+(DELTA < 0 with TOP 0 is a bonus for every labeled product).
+
+| variant | slots changed / query | top-1 changed | Kaggle public |
+|---|---|---|---|
+| demote outside top 20 (DELTA 1) | 0.74 | 2.5% | 0.85577 |
+| bonus 0.01 for all labeled | 0.21 | 2.2% | 0.86141 |
+| final (none) | 0 | 0 | 0.86151 |
+
+Demotion costs 0.006, a small bonus changes nothing: the blend already places labeled products
+well. Not adopted.
+
+## 27. Third E5-large encoder (r8): self-training round 2
+
+Pseudo-labels from the final pipeline (dual-softmax column score ≥ 0.8): 12,871 test sets
+(r7 used 4,951 from the E5-base r3). r8 = r7 recipe (full split, hard negatives, pair loss 0.5)
+with these pseudo-labels and seed 7, trained on a Kaggle T4 (no bfloat16, so `pipeline.py --amp
+fp16`: autocast fp16, fp32 similarities and losses, dynamic loss scaling).

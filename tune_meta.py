@@ -110,6 +110,23 @@ def absent_twin_penalty(d, idx, s, delta, top_m):
     return s
 
 
+def late_absent(item_of_t, twin_lists, idx, s, delta, top_m):
+    """absent_twin_penalty on the final candidates: a labeled product is near if its labeled set is
+    among the top_m twins of any dump (test twins compare 5 reviews with 5, so the answer's own set
+    is almost always near the top)."""
+    labeled = np.zeros(int(max(idx.max(), item_of_t.max())) + 1, dtype=bool)
+    labeled[item_of_t] = True
+    near = np.zeros_like(labeled)
+    s = s.copy()
+    for q in range(len(idx)):
+        near[:] = False
+        for tw in twin_lists:
+            near[item_of_t[tw[q, :top_m]]] = True
+        far = labeled[idx[q]] & ~near[idx[q]]
+        s[q, far] -= delta
+    return s
+
+
 def blend(a, b, w):
     """(1-w)*a + w*b over the union of two candidate lists; a product missing from one list
     gets that list's lowest score for the query."""
@@ -193,6 +210,10 @@ def main():
                     help="penalty for labeled products whose labeled set is not near the query")
     ap.add_argument("--absent-top", type=int, default=50)
     ap.add_argument("--absent-grid", action="store_true")
+    ap.add_argument("--late-absent", type=str, nargs="*", default=[], metavar="TOP:DELTA",
+                    help="test only: after the cross-encoder, subtract DELTA from labeled products whose "
+                         "labeled set is outside the top TOP twins of every dump; one output per setting "
+                         "(suffix _lateTOP_DELTA)")
     ap.add_argument("--ret-out", type=Path, help="save the candidates as a pipeline.py candidate file (for rerank)")
     args = ap.parse_args()
     d = dict(np.load(args.dump))
@@ -268,20 +289,28 @@ def main():
             add[q] = [low if v is None else v for v in row]
         print(f"cross-encoder scores missing for {missing / i.size:.2%} of pairs", flush=True)
         s = s + args.ce_weight * 0.02 * add
+    twin_lists = [d["tw_idx"]] + ([d2["tw_idx"]] if args.dump2 else [])
+    for setting in args.late_absent:
+        top_m, delta = setting.split(":")
+        si = late_absent(d["item_of_t"], twin_lists, i, s, float(delta), int(top_m))
+        write_csv(args, qids, final_rank(i, si), args.output.with_name(f"{args.output.stem}_late{top_m}_{delta}.csv"))
     ranked = final_rank(i, s)
     if args.pseudo_out:
         labels = pseudo_labels(qids, i, final_scores(i, s), args.pseudo_threshold)
         args.pseudo_out.write_text(json.dumps(labels))
         print(f"Pseudo-labels: {len(labels):,} of {len(qids):,} test queries (threshold {args.pseudo_threshold})")
-    catalog = load_json(args.data_dir / "catalog.json")
-    ids = [item["item_id"] for item in catalog]
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("w", newline="", encoding="utf-8") as f:
+    write_csv(args, qids, ranked, args.output)
+
+
+def write_csv(args, qids, ranked, path):
+    ids = [item["item_id"] for item in load_json(args.data_dir / "catalog.json")]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["query_id"] + [f"item_id_{r}" for r in range(1, 11)])
         for qid, row in zip(qids, ranked):
             w.writerow([qid] + [ids[j] for j in row[:10]])
-    print(f"Saved {len(qids):,} rows to {args.output}")
+    print(f"Saved {len(qids):,} rows to {path}", flush=True)
 
 
 if __name__ == "__main__":
