@@ -531,4 +531,12 @@ without one (6.5% / 8.7% of top-30 pairs) get the row minimum.
 | 0.25 | 1,202 | 0.86554 |
 | 0.33 | 1,562 | **0.86584** |
 
-Adopted w3 0.33 as `outputs/2025320513_final.csv` (`run_all.sh` stage 8).
+Filling the missing cross-encoder scores (`local_ce_fill.py` on a Kaggle T4, 51,700 new pairs,
+9 min; mean new score -3.02 vs row minimum -4.27; known pairs reproduced exactly):
+
+| Setting | Kaggle public |
+|---|---|
+| w3 0.33, missing CE = row minimum | 0.86584 |
+| w3 0.33, all CE scores filled | **0.86594** |
+
+Adopted the filled version as `outputs/2025320513_final.csv` (`run_all.sh` stage 8).

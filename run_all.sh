@@ -110,7 +110,8 @@ fi
 # 8. Self-training round 2: a third E5-large encoder (r8, r7 recipe, seed 7) trained on all labeled
 #    sets + the 12,871 confident stage-7 predictions (p >= 0.8); trained on a Kaggle T4 x2 with
 #    fp16 autocast. Its dump gets the same content ranker, then joins the blend with weight 0.33.
-#    Cross-encoder scores are reused from stage 7 (pairs without one get the row minimum).
+#    Cross-encoder scores are reused from stage 7; the 51,700 new top-30 pairs are scored with the
+#    same cross-encoder (local_ce_fill.py; run on a Kaggle T4).
 if stage 8; then
 $P encoder  --split full --name r8 $LARGE --pair-weight 0.5 --negatives "$WORK/full/r1all_neg.json" \
             --pseudo "$WORK/full/fin_pseudo.json" --seed 7 --amp fp16 --data-parallel > logs/r8_encoder.log 2>&1
@@ -121,7 +122,14 @@ python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --yea
        --test-dumps "$WORK/full/r8_twdump_test.npz" --out-test "$WORK/full/r8y_twdump_test.npz" > logs/content_ltr_r8.log 2>&1
 $T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_test.npz" --w2 0.5 \
         --dump3 "$WORK/full/r8y_twdump_test.npz" --w3 0.33 $META \
-        --k 30 --ce-ret "$WORK/full/finy_ret.npz" --ce "$WORK/full/finy_ce.npy" --ce-weight 1 \
-        --output "$OUT"                                  > logs/final_r8.log 2>&1
+        --k 30 --ret-out "$WORK/full/fin8_ret.npz" --ce-ret "$WORK/full/finy_ret.npz" \
+        --ce "$WORK/full/finy_ce.npy" --ce-weight 1 --output outputs/final_r8_noce.csv > logs/final_r8.log 2>&1
+python local_ce_fill.py --ret "$WORK/full/fin8_ret.npz" --old-ret "$WORK/full/finy_ret.npz" \
+       --old-ce "$WORK/full/finy_ce.npy" --model "$WORK/val/r3_cross" --out "$WORK/full/fin8_ce.npy" \
+       --batch-size 64                                   >> logs/final_r8.log 2>&1
+$T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_test.npz" --w2 0.5 \
+        --dump3 "$WORK/full/r8y_twdump_test.npz" --w3 0.33 $META \
+        --k 30 --ce-ret "$WORK/full/fin8_ret.npz" --ce "$WORK/full/fin8_ce.npy" --ce-weight 1 \
+        --output "$OUT"                                  >> logs/final_r8.log 2>&1
 python check_submission.py "$OUT"
 fi
