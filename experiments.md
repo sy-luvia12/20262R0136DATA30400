@@ -540,3 +540,21 @@ Filling the missing cross-encoder scores (`local_ce_fill.py` on a Kaggle T4, 51,
 | w3 0.33, all CE scores filled | **0.86594** |
 
 Adopted the filled version as `outputs/2025320513_final.csv` (`run_all.sh` stage 8).
+
+### 27b. Higher r8 weight (no gain)
+
+To test `--w3` above 0.33 with complete cross-encoder scores, the top-30 lists for w3 0.4, 0.5,
+0.6 and 0.75 were merged with the stage-8 candidates into one file (`ce_union.py`, up to 44
+candidates per query) and the 68,683 new pairs were scored with `local_ce_fill.py` on a Kaggle T4
+(525 s; the 30 known columns were reproduced exactly). With this file, w3 0.33 gives the current
+final CSV byte for byte.
+
+| r8 weight `--w3` (all CE scores filled) | top-1 changed vs final | Kaggle public |
+|---|---|---|
+| 0.33 (final) | 0 | **0.86594** |
+| 0.4 | 344 | 0.86554 |
+| 0.5 | 815 | 0.86574 |
+| 0.6 | 1,255 | **0.86594** |
+
+The public score is flat (±0.0004, not monotone) between 0.33 and 0.6, so the weight is noise at
+this point; the final stays at w3 0.33.
