@@ -70,7 +70,8 @@ PyTorch, CUDA, cuDNN deterministic).
 | 4 | `pipeline.py encoder/twin r5`, `tune_meta.py val` | `intfloat/e5-large` (E5 v1) dual encoder on 16,000 sets + pseudo-labels; twin evidence from similar labeled review sets with metadata gaps (review year, helpful votes, verified share) |
 | 5 | `pipeline.py encoder/twin r7` | Same E5-large encoder trained on all 20,000 labeled sets |
 | 6 | `tune_meta.py test`, `pipeline.py rerank` | Blend r5 and r7 (0.5), column (dual-softmax) normalisation over all test queries, cross-encoder rerank of the top 30 → `outputs/final_v1.csv` (Kaggle 0.85305) |
-| 7 | `local_splade.py`, `content_ltr.py`, stage-6 tools | LightGBM LambdaRank over the top 50 with content features (BM25, category, store, numbers), zero-shot SPLADE match, and review-time features (ridge model predicting a product's review year from its text; observed year for labeled products); folded into both dumps, then blend + cross-encoder again → `outputs/2025320513_final.csv` (Kaggle 0.86151) |
+| 7 | `local_splade.py`, `content_ltr.py`, stage-6 tools | LightGBM LambdaRank over the top 50 with content features (BM25, category, store, numbers), zero-shot SPLADE match, and review-time features (ridge model predicting a product's review year from its text; observed year for labeled products); folded into both dumps, then blend + cross-encoder again → `outputs/final_v2.csv` (Kaggle 0.86151) |
+| 8 | `pipeline.py encoder/twin r8`, `content_ltr.py`, `tune_meta.py --dump3` | Self-training round 2: third E5-large encoder (seed 7) on all labeled sets + 12,871 confident stage-7 predictions; same content ranker; three-way blend (r8 weight 0.33) → `outputs/2025320513_final.csv` (Kaggle 0.86584) |
 
 Validation numbers for every step and the Kaggle public score of each submission are in
 [`experiments.md`](experiments.md).

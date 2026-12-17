@@ -102,6 +102,26 @@ ln -sfn "$WORK/val/r3_cross" "$WORK/full/finy_cross"
 $P rerank   --split full --name finy --rerank-k 30       >> logs/final_y.log 2>&1
 $T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_test.npz" --w2 0.5 $META \
         --k 30 --ce-ret "$WORK/full/finy_ret.npz" --ce "$WORK/full/finy_ce.npy" --ce-weight 1 \
-        --output "$OUT"                                  >> logs/final_y.log 2>&1
+        --output outputs/final_v2.csv --pseudo-out "$WORK/full/fin_pseudo.json" \
+        --pseudo-threshold 0.8                           >> logs/final_y.log 2>&1
+python check_submission.py outputs/final_v2.csv
+fi
+
+# 8. Self-training round 2: a third E5-large encoder (r8, r7 recipe, seed 7) trained on all labeled
+#    sets + the 12,871 confident stage-7 predictions (p >= 0.8); trained on a Kaggle T4 x2 with
+#    fp16 autocast. Its dump gets the same content ranker, then joins the blend with weight 0.33.
+#    Cross-encoder scores are reused from stage 7 (pairs without one get the row minimum).
+if stage 8; then
+$P encoder  --split full --name r8 $LARGE --pair-weight 0.5 --negatives "$WORK/full/r1all_neg.json" \
+            --pseudo "$WORK/full/fin_pseudo.json" --seed 7 --amp fp16 --data-parallel > logs/r8_encoder.log 2>&1
+$P twin     --split full --name r8 --twin-dump "$WORK/full/r8_twdump_test.npz" > logs/r8_dump_test.log 2>&1
+python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
+       --splade-cat "$WORK/splade/catalog.npz" --splade-val "$WORK/splade/val3.npz" \
+       --splade-test "$WORK/splade/test.npz" \
+       --test-dumps "$WORK/full/r8_twdump_test.npz" --out-test "$WORK/full/r8y_twdump_test.npz" > logs/content_ltr_r8.log 2>&1
+$T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_test.npz" --w2 0.5 \
+        --dump3 "$WORK/full/r8y_twdump_test.npz" --w3 0.33 $META \
+        --k 30 --ce-ret "$WORK/full/finy_ret.npz" --ce "$WORK/full/finy_ce.npy" --ce-weight 1 \
+        --output "$OUT"                                  > logs/final_r8.log 2>&1
 python check_submission.py "$OUT"
 fi

@@ -518,3 +518,17 @@ Pseudo-labels from the final pipeline (dual-softmax column score ≥ 0.8): 12,87
 (r7 used 4,951 from the E5-base r3). r8 = r7 recipe (full split, hard negatives, pair loss 0.5)
 with these pseudo-labels and seed 7, trained on a Kaggle T4 (no bfloat16, so `pipeline.py --amp
 fp16`: autocast fp16, fp32 similarities and losses, dynamic loss scaling).
+
+Training: 3 epochs, 3,081 steps, T4 x2 with `--data-parallel` (7 s/step, 6 h), then the twin dump.
+The r8 dump went through the same content ranker (lam 0.04, year + SPLADE features; validation
+R@10 0.70775, unchanged since the ranker is trained on the r5 validation dump) and joined the
+blend as `--dump3`. Cross-encoder scores were reused from the two-way pipeline; new candidates
+without one (6.5% / 8.7% of top-30 pairs) get the row minimum.
+
+| r8 weight `--w3` | top-1 changed vs final | Kaggle public |
+|---|---|---|
+| 0 (previous final) | 0 | 0.86151 |
+| 0.25 | 1,202 | 0.86554 |
+| 0.33 | 1,562 | **0.86584** |
+
+Adopted w3 0.33 as `outputs/2025320513_final.csv` (`run_all.sh` stage 8).
