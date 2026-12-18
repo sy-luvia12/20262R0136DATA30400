@@ -599,3 +599,40 @@ reproduced exactly).
 
 Adopted w4 0.5 with filled scores as `outputs/2025320513_final.csv` (`run_all.sh` stage 9),
 +0.0033 over the 3-way final.
+
+## 29. Category prior correction (`category_prior.py`, `tune_meta.py --cat-bias`)
+
+The training sets follow fixed per-category quotas: 350 leaf categories with exactly 20 sets, 100
+with 35 and 50 with 190 (sum 20,000). Leaf categories for all catalog products: the true label
+for labeled products, otherwise a TF-IDF LinearSVC on the product passage (held-out leaf accuracy
+0.803). Top-1 predictions per category, averaged within each quota group:
+
+| | quota 20 | quota 35 | quota 190 |
+|---|---|---|---|
+| validation (r5 + twin + column norm), true golds | 4.05 | 7.14 | 37.36 |
+| validation, predicted top-1 | 4.03 | 7.33 | 37.10 |
+| test, final top-1 | 35.5 (sd 6.4) | 40.8 | 66.7 |
+| catalog products (estimated) | 70.3 | 98.3 | 311 |
+
+On validation (training distribution) the predicted category mix matches the truth, so the
+model itself does not over-predict large categories. On test the mix is far from the training
+quotas and close to uniform (19,858 / 500 = 39.7 per category); within the quota-20 group the
+spread (sd 6.4) is about Poisson noise around 35. Hypothesis: the test queries are about 40 per
+leaf, and the remaining excess in the quota-190 categories (66.7) is partly real model error,
+partly the product classifier's bias toward large classes.
+
+Correction: per product, `0.02 * log((40 + 5) / (count + 5))` for its category (0.02 = one nat at
+the row temperature), times alpha, added after the cross-encoder and before row/column
+normalisation. Validation cannot test this (it follows the training quotas), so only Kaggle can.
+
+| bias | alpha | top-1 changed | top-10 slots changed / query | quota-190 top-1 per category | Kaggle public |
+|---|---|---|---|---|---|
+| none (final) | 0 | 0 | 0 | 66.7 | 0.86927 |
+| per category | 1 | 0.92% | 0.13 | 64.4 | (pending) |
+| per category | 2 | 1.94% | 0.26 | 61.9 | (pending) |
+| per category | 4 | 3.67% | 0.50 | 57.6 | (pending) |
+| per category | 8 | 6.98% | 0.90 | 49.5 | (pending) |
+| per quota group | 2 | 0.98% | 0.17 | | (pending) |
+
+Files: `outputs/v9_cat_cat{alpha}.csv`, `outputs/v9_grp_cat{alpha}.csv` (same 4-way blend inputs as
+stage 9).

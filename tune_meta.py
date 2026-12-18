@@ -210,6 +210,12 @@ def main():
     ap.add_argument("--w3", type=float, default=0.33, help="weight of --dump3 in the blend")
     ap.add_argument("--dump4", type=Path, help="fourth model's dump, blended after --dump3 (test mode)")
     ap.add_argument("--w4", type=float, default=0.25, help="weight of --dump4 in the blend")
+    ap.add_argument("--dump5", type=Path, help="fifth model's dump, blended after --dump4 (test mode)")
+    ap.add_argument("--w5", type=float, default=0.25, help="weight of --dump5 in the blend")
+    ap.add_argument("--cat-bias", type=Path,
+                    help=".npy with one additive score per catalog product (category prior correction)")
+    ap.add_argument("--cat-alpha", type=float, nargs="*", default=[1.0],
+                    help="multipliers for --cat-bias; one CSV per value (suffix _cat<alpha>)")
     ap.add_argument("--absent-delta", type=float, default=0.0,
                     help="penalty for labeled products whose labeled set is not near the query")
     ap.add_argument("--absent-top", type=int, default=50)
@@ -285,6 +291,12 @@ def main():
         i4, s4 = twin_scores(d4, q_meta, t_meta, args.beta, args.temp, args.gammas, args.twin_col)
         s4 = absent_twin_penalty(d4, i4, s4, args.absent_delta, args.absent_top)
         i, s = blend((i, s), (i4, s4), args.w4)
+    if args.dump5:
+        d5 = dict(np.load(args.dump5))
+        assert list(d5["qid"]) == qids
+        i5, s5 = twin_scores(d5, q_meta, t_meta, args.beta, args.temp, args.gammas, args.twin_col)
+        s5 = absent_twin_penalty(d5, i5, s5, args.absent_delta, args.absent_top)
+        i, s = blend((i, s), (i5, s5), args.w5)
     i, s = i[:, :args.k], s[:, :args.k]
     if args.ret_out:
         np.savez(args.ret_out, eval_idx=i.astype(np.int32), eval_score=s.astype(np.float32), eval_qid=np.array(qids))
@@ -306,11 +318,21 @@ def main():
         print(f"cross-encoder scores missing for {missing / i.size:.2%} of pairs", flush=True)
         s = s + args.ce_weight * 0.02 * add
     twin_lists = [d["tw_idx"]] + ([d2["tw_idx"]] if args.dump2 else []) + ([d3["tw_idx"]] if args.dump3 else []) \
-        + ([d4["tw_idx"]] if args.dump4 else [])
+        + ([d4["tw_idx"]] if args.dump4 else []) \
+        + ([d5["tw_idx"]] if args.dump5 else [])
     for setting in args.late_absent:
         top_m, delta = setting.split(":")
         si = late_absent(d["item_of_t"], twin_lists, i, s, float(delta), int(top_m))
         write_csv(args, qids, final_rank(i, si), args.output.with_name(f"{args.output.stem}_late{top_m}_{delta}.csv"))
+    if args.cat_bias:  # after the cross-encoder, before row/column normalisation
+        bias = np.load(args.cat_bias)
+        base = final_rank(i, s)
+        for a in args.cat_alpha:
+            r = final_rank(i, s + a * bias[i])
+            print(f"cat alpha {a}: top-1 changed {(r[:, 0] != base[:, 0]).mean():.2%}, "
+                  f"top-10 slots changed/query {np.mean([10 - len(set(x[:10]) & set(y[:10])) for x, y in zip(r, base)]):.2f}",
+                  flush=True)
+            write_csv(args, qids, r, args.output.with_name(f"{args.output.stem}_cat{a}.csv"))
     ranked = final_rank(i, s)
     if args.pseudo_out:
         labels = pseudo_labels(qids, i, final_scores(i, s), args.pseudo_threshold)
