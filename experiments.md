@@ -691,3 +691,17 @@ it is simpler, and alpha 5 sits in the middle of the alpha 4-6 plateau rather th
 
 **Kaggle final selection (2 allowed):** `2025320513_final.csv` (hard alpha 5) and `v10_soft6.csv`
 (soft categories, alpha 6, same public score, differs from the final on 4.8% of top-1 choices).
+
+## 31. Report baselines on E5 v1 (Kaggle)
+
+The class-technique rows in the summary table at the top (experiments 1-8) used e5-base-v2, which
+the TA later ruled out, so the report table uses E5 v1 runs instead:
+
+| Method (E5 v1 only) | Kaggle public |
+|---|---|
+| BM25 (experiment 0) | 0.26216 |
+| Fine-tuned E5-large dual encoder r7, dense retrieval only (product cosine top 10 from the r7 test dump; no twin, LTR, cross-encoder or normalisation) | 0.76362 |
+| + twin evidence and column normalisation, r5 (§15) | 0.83694 |
+| + content LambdaRank, r5 (§16) | 0.83714 |
+| LambdaRank stacker over all signals, r5 (§15) | 0.81428 |
+| Final (§30) | 0.87229 |
