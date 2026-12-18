@@ -327,7 +327,9 @@ def main():
         write_csv(args, qids, final_rank(i, si), args.output.with_name(f"{args.output.stem}_late{top_m}_{delta}.csv"))
     if args.scores_out:  # final candidates and scores after the cross-encoder (for category_prior.py)
         np.savez(args.scores_out, idx=i.astype(np.int32), score=s.astype(np.float64), qid=np.array(qids))
-    if args.cat_bias:  # after the cross-encoder, before row/column normalisation
+    if args.cat_bias and len(args.cat_alpha) == 1:  # one alpha: the corrected ranking is the output
+        s = s + args.cat_alpha[0] * np.load(args.cat_bias)[i]
+    elif args.cat_bias:  # after the cross-encoder, before row/column normalisation; one CSV per alpha
         bias = np.load(args.cat_bias)
         base = final_rank(i, s)
         for a in args.cat_alpha:

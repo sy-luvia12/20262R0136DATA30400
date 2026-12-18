@@ -155,6 +155,18 @@ python local_ce_fill.py --ret "$WORK/full/fin9_ret.npz" --old-ret "$WORK/full/fi
        --old-ce "$WORK/full/fin8_ce.npy" --model "$WORK/val/r3_cross" --out "$WORK/full/fin9_ce.npy" \
        --batch-size 64                                   >> logs/final_r9.log 2>&1
 $T test $B9 $META --k 30 --ce-ret "$WORK/full/fin9_ret.npz" --ce "$WORK/full/fin9_ce.npy" --ce-weight 1 \
-        --output "$OUT"                                  >> logs/final_r9.log 2>&1
+        --output outputs/final_r9_4way.csv               >> logs/final_r9.log 2>&1
+python check_submission.py outputs/final_r9_4way.csv
+fi
+
+# 10. Category prior correction (CPU, ~3 min). Training sets follow fixed per-category quotas
+#     (350 leaves x 20, 100 x 35, 50 x 190) while the test queries are close to uniform over the 500
+#     leaves (~40 each). Leaf category per catalog product (true label if labeled, else a TF-IDF
+#     LinearSVC), top-1 counts per category in the stage-9 ranking, then each product gets
+#     alpha * 0.02 * log((40+5)/(count+5)) added after the cross-encoder (alpha 5).
+if stage 10; then
+python category_prior.py --submission outputs/final_r9_4way.csv --out "$WORK/full/cat_bias.npy" > logs/category_prior.log 2>&1
+$T test $B9 $META --k 30 --ce-ret "$WORK/full/fin9_ret.npz" --ce "$WORK/full/fin9_ce.npy" --ce-weight 1 \
+        --cat-bias "$WORK/full/cat_bias.npy" --cat-alpha 5 --output "$OUT" >> logs/category_prior.log 2>&1
 python check_submission.py "$OUT"
 fi

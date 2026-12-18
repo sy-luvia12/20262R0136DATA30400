@@ -663,3 +663,31 @@ products stay one-hot. Soft bias = log(sum_c p(c|product) * w_c^alpha) with w_c 
 The optimum is a broad plateau around alpha 4-6 (+0.003 over the 4-way final); soft categories
 match hard ones. Gains between neighbouring settings (±0.0005) are at the public-split noise level.
 
+
+## 30. Final choice and expected private score
+
+**Final:** per-category hard bias, alpha 5 (`run_all.sh` stage 10) = `outputs/2025320513_final.csv`,
+byte-identical to `v10_hard5.csv`, Kaggle public **0.87229** (rank 15 of 86 on 2026-12-18; ranks
+13-14 at 0.87269 / 0.87249, rank 16 at 0.86927). Picked over the equal-scoring soft variant because
+it is simpler, and alpha 5 sits in the middle of the alpha 4-6 plateau rather than on an edge.
+
+**Expected private score.** The public leaderboard uses about 50% of the 19,858 test queries
+(about 9,929); the private score uses the other half.
+
+- Sampling noise of one score on 9,929 queries: SE = sqrt(0.872 x 0.128 / 9,929) = 0.0033. If the
+  split is random, private - public has sd sqrt(2) x 0.0033 = 0.0047, so a 95% range for the private
+  score is about **0.863-0.882**, centred on the public score.
+- Optimism from choosing on the public score: the last 10 submissions differ by at most 0.003 and
+  are highly correlated, and only one parameter (alpha) was chosen on public feedback, on a broad
+  plateau. Expected optimism is below 0.001, so the central private estimate is about **0.871-0.872**.
+- The category correction itself should carry over: its counts come from all 19,858 test queries
+  (both halves, no labels), and its effect on public grew smoothly with alpha (+0.0003 / +0.0017 /
+  +0.0025 / +0.0030 at alpha 1 / 3 / 4 / 5, then +0.0008 at 8), a structural signal rather than
+  noise. Expected private gain over the 4-way final: about +0.002-0.003.
+- Model probabilities cannot estimate the per-query variance of this gain: the row softmax at
+  temperature 0.02 is overconfident (it predicts a net loss, while public shows +30 hits).
+- Rank: ranks 12-16 span 0.87581-0.86927 on public (0.0065), inside the private noise band, so the
+  private rank could move by a few places in either direction.
+
+**Kaggle final selection (2 allowed):** `2025320513_final.csv` (hard alpha 5) and `v10_soft6.csv`
+(soft categories, alpha 6, same public score, differs from the final on 4.8% of top-1 choices).
