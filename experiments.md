@@ -640,3 +640,26 @@ stage 9).
 Alpha 4 gives +0.0025 over the 4-way final (largest gain since r9); alpha 8 overshoots (+0.0008).
 The optimum is near alpha 4, which pulls the quota-190 categories from 66.7 to 57.6 top-1 predictions
 each, not all the way to 40: consistent with part of the excess being product-classifier error.
+
+### 29b. Finer alpha, soft categories, expected counts
+
+`tune_meta.py --scores-out` saves the final (candidate, score) matrix after the cross-encoder
+(reproduces the final CSV byte for byte); `category_variants.py` applies the variants to it.
+Soft categories (`category_soft.py`): LinearSVC decision scores turned into probabilities with a
+softmax temperature fitted on 4,000 held-out labeled products (temperature 10, NLL 1.23); labeled
+products stay one-hot. Soft bias = log(sum_c p(c|product) * w_c^alpha) with w_c = (40+5)/(count_c+5).
+"Expected" counts sum the row-softmax probability of every top-30 candidate instead of top-1 only.
+
+| variant | alpha | top-1 changed vs final | Kaggle public |
+|---|---|---|---|
+| hard | 1 | 0.92% | 0.86957 |
+| hard | 3 | 2.74% | 0.87098 |
+| hard | 4 | 3.67% | 0.87178 |
+| hard | 5 | 4.55% | **0.87229** |
+| hard | 8 | 6.98% | 0.87007 |
+| soft, top-1 counts | 6 | 4.78% | **0.87229** |
+| soft, expected counts | 6 | 4.60% | 0.87199 |
+
+The optimum is a broad plateau around alpha 4-6 (+0.003 over the 4-way final); soft categories
+match hard ones. Gains between neighbouring settings (±0.0005) are at the public-split noise level.
+

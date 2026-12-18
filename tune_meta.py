@@ -212,6 +212,7 @@ def main():
     ap.add_argument("--w4", type=float, default=0.25, help="weight of --dump4 in the blend")
     ap.add_argument("--dump5", type=Path, help="fifth model's dump, blended after --dump4 (test mode)")
     ap.add_argument("--w5", type=float, default=0.25, help="weight of --dump5 in the blend")
+    ap.add_argument("--scores-out", type=Path, help="save final (idx, score) after the cross-encoder")
     ap.add_argument("--cat-bias", type=Path,
                     help=".npy with one additive score per catalog product (category prior correction)")
     ap.add_argument("--cat-alpha", type=float, nargs="*", default=[1.0],
@@ -324,6 +325,8 @@ def main():
         top_m, delta = setting.split(":")
         si = late_absent(d["item_of_t"], twin_lists, i, s, float(delta), int(top_m))
         write_csv(args, qids, final_rank(i, si), args.output.with_name(f"{args.output.stem}_late{top_m}_{delta}.csv"))
+    if args.scores_out:  # final candidates and scores after the cross-encoder (for category_prior.py)
+        np.savez(args.scores_out, idx=i.astype(np.int32), score=s.astype(np.float64), qid=np.array(qids))
     if args.cat_bias:  # after the cross-encoder, before row/column normalisation
         bias = np.load(args.cat_bias)
         base = final_rank(i, s)
