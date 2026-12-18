@@ -586,3 +586,16 @@ others). First pass: cross-encoder scores reused from the 27b union, missing pai
 Unlike r8 (27b), the r9 weight has a clear optimum around 0.4–0.5 (+0.0029 over the previous
 final). The drop beyond 0.6 may partly come from the growing share of pairs without a
 cross-encoder score.
+
+Second pass: the top-30 lists for w4 0.25–0.6 were merged with the 27b candidates (58 per query)
+and the 73,866 new pairs scored with `local_ce_fill.py` on a Kaggle T4 (the known scores were
+reproduced exactly).
+
+| r9 weight `--w4` (all CE scores filled) | Kaggle public |
+|---|---|
+| 0.4 | 0.86896 |
+| 0.5 | **0.86927** |
+| 0.6 | 0.86826 |
+
+Adopted w4 0.5 with filled scores as `outputs/2025320513_final.csv` (`run_all.sh` stage 9),
++0.0033 over the 3-way final.

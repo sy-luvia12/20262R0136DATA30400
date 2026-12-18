@@ -1,6 +1,6 @@
 #!/bin/bash
 # Reproduce the final submission end to end on one CUDA GPU (SageMaker ml.g6.2xlarge, L4 24 GB).
-# Every stage is seeded (random, numpy, torch, cuda). Total time is about 12 hours.
+# Every stage is seeded (random, numpy, torch, cuda). Total time is about 18 hours.
 #
 #   ./run_all.sh                      # writes outputs/2025320513_final.csv
 #   WORK=/tmp/work ./run_all.sh       # keep intermediate files elsewhere
@@ -130,6 +130,31 @@ python local_ce_fill.py --ret "$WORK/full/fin8_ret.npz" --old-ret "$WORK/full/fi
 $T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_test.npz" --w2 0.5 \
         --dump3 "$WORK/full/r8y_twdump_test.npz" --w3 0.33 $META \
         --k 30 --ce-ret "$WORK/full/fin8_ret.npz" --ce "$WORK/full/fin8_ce.npy" --ce-weight 1 \
-        --output "$OUT"                                  >> logs/final_r8.log 2>&1
+        --output "$OUT" --pseudo-out "$WORK/full/fin8_pseudo.json" \
+        --pseudo-threshold 0.8                           >> logs/final_r8.log 2>&1
+python check_submission.py "$OUT"
+fi
+
+# 9. Self-training round 3: a fourth E5-large encoder (r9, r8 recipe, seed 13) trained on all labeled
+#    sets + the 13,012 confident stage-8 predictions (p >= 0.8); trained on a Kaggle T4 x2 (6 h).
+#    Its dump gets the same content ranker and joins the blend with weight 0.5 (after r8). The new
+#    top-30 pairs are scored with the same cross-encoder (local_ce_fill.py).
+if stage 9; then
+$P encoder  --split full --name r9 $LARGE --pair-weight 0.5 --negatives "$WORK/full/r1all_neg.json" \
+            --pseudo "$WORK/full/fin8_pseudo.json" --seed 13 --amp fp16 --data-parallel > logs/r9_encoder.log 2>&1
+$P twin     --split full --name r9 --twin-dump "$WORK/full/r9_twdump_test.npz" > logs/r9_dump_test.log 2>&1
+python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
+       --splade-cat "$WORK/splade/catalog.npz" --splade-val "$WORK/splade/val3.npz" \
+       --splade-test "$WORK/splade/test.npz" \
+       --test-dumps "$WORK/full/r9_twdump_test.npz" --out-test "$WORK/full/r9y_twdump_test.npz" > logs/content_ltr_r9.log 2>&1
+B9="--dump $WORK/full/r5y_twdump_test.npz --dump2 $WORK/full/r7y_twdump_test.npz --w2 0.5
+    --dump3 $WORK/full/r8y_twdump_test.npz --w3 0.33 --dump4 $WORK/full/r9y_twdump_test.npz --w4 0.5"
+$T test $B9 $META --k 30 --ret-out "$WORK/full/fin9_ret.npz" --ce-ret "$WORK/full/fin8_ret.npz" \
+        --ce "$WORK/full/fin8_ce.npy" --ce-weight 1 --output outputs/final_r9_noce.csv > logs/final_r9.log 2>&1
+python local_ce_fill.py --ret "$WORK/full/fin9_ret.npz" --old-ret "$WORK/full/fin8_ret.npz" \
+       --old-ce "$WORK/full/fin8_ce.npy" --model "$WORK/val/r3_cross" --out "$WORK/full/fin9_ce.npy" \
+       --batch-size 64                                   >> logs/final_r9.log 2>&1
+$T test $B9 $META --k 30 --ce-ret "$WORK/full/fin9_ret.npz" --ce "$WORK/full/fin9_ce.npy" --ce-weight 1 \
+        --output "$OUT"                                  >> logs/final_r9.log 2>&1
 python check_submission.py "$OUT"
 fi
