@@ -558,3 +558,31 @@ final CSV byte for byte.
 
 The public score is flat (±0.0004, not monotone) between 0.33 and 0.6, so the weight is noise at
 this point; the final stays at w3 0.33.
+
+## 28. Fourth E5-large encoder (r9): self-training round 3
+
+Pseudo-labels from the 3-way final (r5/r7/r8 + filled cross-encoder scores, column score ≥ 0.8):
+13,012 test sets (r8 used 12,871). r9 = r8 recipe (full split, hard negatives, pair loss 0.5,
+fp16 autocast, two-GPU data parallel) with these pseudo-labels and seed 13. The first attempt on
+SageMaker (L4) was cut off at about half way when the course AWS credit ran out (the instance was
+stopped and restarting it is denied); the rerun on a Kaggle T4 x2 took 6 h 14 m (3,093 steps,
+6.8 s/step, final loss 0.17) plus the twin dump.
+
+The r9 dump went through the same content ranker (lam 0.04, year + SPLADE features) and joined
+the blend as `--dump4` (new `tune_meta.py` option, blended after `--dump3` exactly like the
+others). First pass: cross-encoder scores reused from the 27b union, missing pairs = row minimum.
+
+| r9 weight `--w4` | CE pairs missing | Kaggle public |
+|---|---|---|
+| 0 (previous final) | 0% | 0.86594 |
+| 0.2 | 3.2% | 0.86745 |
+| 0.25 | 4.2% | 0.86816 |
+| 0.33 | 6.0% | 0.86816 |
+| 0.4 | 7.6% | **0.86886** |
+| 0.5 | 9.9% | **0.86886** |
+| 0.6 | 12.1% | 0.86776 |
+| 0.75 | 15.2% | 0.86363 |
+
+Unlike r8 (27b), the r9 weight has a clear optimum around 0.4–0.5 (+0.0029 over the previous
+final). The drop beyond 0.6 may partly come from the growing share of pairs without a
+cross-encoder score.
