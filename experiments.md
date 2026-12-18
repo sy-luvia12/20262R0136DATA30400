@@ -628,11 +628,15 @@ normalisation. Validation cannot test this (it follows the training quotas), so 
 | bias | alpha | top-1 changed | top-10 slots changed / query | quota-190 top-1 per category | Kaggle public |
 |---|---|---|---|---|---|
 | none (final) | 0 | 0 | 0 | 66.7 | 0.86927 |
-| per category | 1 | 0.92% | 0.13 | 64.4 | (pending) |
-| per category | 2 | 1.94% | 0.26 | 61.9 | (pending) |
-| per category | 4 | 3.67% | 0.50 | 57.6 | (pending) |
-| per category | 8 | 6.98% | 0.90 | 49.5 | (pending) |
-| per quota group | 2 | 0.98% | 0.17 | | (pending) |
+| per category | 1 | 0.92% | 0.13 | 64.4 | 0.86957 |
+| per category | 2 | 1.94% | 0.26 | 61.9 | (not submitted) |
+| per category | 4 | 3.67% | 0.50 | 57.6 | **0.87178** |
+| per category | 8 | 6.98% | 0.90 | 49.5 | 0.87007 |
+| per quota group | 2 | 0.98% | 0.17 | | (not submitted) |
 
 Files: `outputs/v9_cat_cat{alpha}.csv`, `outputs/v9_grp_cat{alpha}.csv` (same 4-way blend inputs as
 stage 9).
+
+Alpha 4 gives +0.0025 over the 4-way final (largest gain since r9); alpha 8 overshoots (+0.0008).
+The optimum is near alpha 4, which pulls the quota-190 categories from 66.7 to 57.6 top-1 predictions
+each, not all the way to 40: consistent with part of the excess being product-classifier error.
