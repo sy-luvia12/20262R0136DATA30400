@@ -1,6 +1,6 @@
 """Soft (calibrated) category probabilities for every catalog product (experiment 29b). Usage: python category_soft.py WORKDIR
 (WORKDIR holds cats.json from category_prior.py runs; writes item_prob.npy)."""
-import sys,json; sys.path.insert(0,'.')
+import sys,json; sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.svm import LinearSVC

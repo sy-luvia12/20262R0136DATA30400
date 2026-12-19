@@ -1,6 +1,8 @@
 """Measure category prediction from reviews and product metadata without label leakage."""
 
 from __future__ import annotations
+import sys as _sys, pathlib as _pl
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "src"))  # shared modules live in src/
 
 import argparse
 from pathlib import Path

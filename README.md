@@ -1,8 +1,22 @@
 # DATA304 Final Project
 
-This repository contains the code that reproduces our final Kaggle submission for the DATA304
+This repository contains the code that reproduces the final Kaggle submission for the DATA304
 review-to-product matching task (`outputs/2025320513_final.csv`, public Recall@10 0.87350), as
-well as the BM25 and dense-retrieval baselines reported in the paper.
+well as the BM25 and dense-retrieval baselines reported in the report.
+
+## Repository layout
+
+```
+run_all.sh            entry point: reproduces outputs/2025320513_final.csv
+requirements.txt      CPU baseline (NumPy)
+requirements-gpu.txt  final pipeline (Transformers, LightGBM, scikit-learn; needs CUDA PyTorch)
+src/                  final pipeline and shared modules
+baselines/            zero-shot E5 baseline used in the report
+experiments/          experiments that were not adopted (ablations in the report)
+docs/experiments.md   experiment log (in Korean)
+```
+
+All commands below are run from the repository root.
 
 ## Data
 
@@ -25,10 +39,10 @@ python -m pip install -r requirements-gpu.txt
 ./run_all.sh
 ```
 
-`run_all.sh` calls the stages in order and writes `outputs/2025320513_final.csv`, then checks it
-with `check_submission.py`. Intermediate files go to `$WORK`; logs go to `logs/`. `START=n`
-resumes from stage n. All seeds are fixed in `dense_retrieval.seed_everything` (random, NumPy,
-PyTorch, CUDA, cuDNN deterministic).
+`run_all.sh` runs the scripts in `src/` stage by stage, writes `outputs/2025320513_final.csv`, and checks it
+with `src/check_submission.py`. Intermediate files go to `$WORK`; logs go to `logs/`. `START=n`
+resumes from stage n. All seeds are fixed in `seed_everything` in `src/dense_retrieval.py` (random,
+NumPy, PyTorch, CUDA, cuDNN deterministic).
 
 | Stage | Scripts | What it does |
 |---|---|---|
@@ -45,7 +59,7 @@ PyTorch, CUDA, cuDNN deterministic).
 | 11 | `pipeline.py encoder/twin r10`, `content_ltr.py`, `tune_meta.py --dump5`, `category_prior.py` | Self-training round 4: fifth E5-large encoder (seed 21) on all labeled sets + 13,187 confident stage-9 predictions; same content ranker; five-way blend (r10 weight 0.2); cross-encoder scores for the new top-30 pairs; category prior recomputed on the five-way ranking (alpha 4) → `outputs/2025320513_final.csv` (Kaggle **0.87350**) |
 
 Validation numbers for every step and the Kaggle public score of each submission are in
-[`experiments.md`](experiments.md).
+[`docs/experiments.md`](docs/experiments.md).
 
 ## Data and model rules
 
@@ -62,8 +76,8 @@ The baseline uses only Python and NumPy and runs on CPU.
 
 ```bash
 python3 -m pip install numpy
-python3 bm25_baseline.py --mode validate --data-dir data
-python3 bm25_baseline.py --mode test --data-dir data --output outputs/2025320513_bm25.csv
+python3 src/bm25_baseline.py --mode validate --data-dir data
+python3 src/bm25_baseline.py --mode test --data-dir data --output outputs/2025320513_bm25.csv
 ```
 
 Validation uses a deterministic 20% holdout from `train_gold.json` and reports Recall@10. Test
@@ -73,24 +87,24 @@ The baseline is deterministic. It tokenizes product titles, stores, features, de
 the concatenation of the five review texts; the title and store are repeated once in the
 indexed document to give those fields additional weight.
 
-## Dense-retrieval experiments (`dense_retrieval.py`, not part of the final pipeline)
+## Dense-retrieval experiments (`src/dense_retrieval.py`, not part of the final pipeline)
 
 These are the earlier dense, hybrid and learning-to-rank experiments. Run them from the
 SageMaker notebook with the four data files in `data/`.
 
 ```bash
 python -m pip install -r requirements-gpu.txt
-python dense_retrieval.py --mode dense_validate --data-dir data
-python dense_retrieval.py --mode finetune_validate --data-dir data --epochs 1
-python dense_retrieval.py --mode hybrid_validate --data-dir data --epochs 1
-python dense_retrieval.py --mode ltr_validate --data-dir data --epochs 1
-python dense_retrieval.py --mode stage2_validate --data-dir data --epochs 1
-python dense_retrieval.py --mode review_mean_validate --data-dir data --epochs 1
-python dense_retrieval.py --mode finetune_validate --data-dir data --epochs 1 \
+python src/dense_retrieval.py --mode dense_validate --data-dir data
+python src/dense_retrieval.py --mode finetune_validate --data-dir data --epochs 1
+python src/dense_retrieval.py --mode hybrid_validate --data-dir data --epochs 1
+python src/dense_retrieval.py --mode ltr_validate --data-dir data --epochs 1
+python src/dense_retrieval.py --mode stage2_validate --data-dir data --epochs 1
+python src/dense_retrieval.py --mode review_mean_validate --data-dir data --epochs 1
+python src/dense_retrieval.py --mode finetune_validate --data-dir data --epochs 1 \
   --words-per-review 100
-python dense_retrieval.py --mode submit --data-dir data --epochs 1 \
+python src/dense_retrieval.py --mode submit --data-dir data --epochs 1 \
   --output outputs/2025320513_dense.csv
-python dense_retrieval.py --mode stage2_submit --data-dir data --epochs 1 \
+python src/dense_retrieval.py --mode stage2_submit --data-dir data --epochs 1 \
   --output outputs/2025320513_dense_stage2.csv
 ```
 
@@ -100,5 +114,5 @@ These experiments need a CUDA GPU. It uses the pinned
 
 ## Experiment log
 
-[`experiments.md`](experiments.md) (in Korean) records every change, its motivation, the
+[`docs/experiments.md`](docs/experiments.md) (in Korean) records every change, its motivation, the
 validation score and the Kaggle public score.

@@ -2,6 +2,8 @@
 
     python splade_eval.py --queries val3.npz --catalog catalog.npz
 """
+import sys as _sys, pathlib as _pl
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "src"))  # shared modules live in src/
 import argparse
 from pathlib import Path
 

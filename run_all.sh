@@ -19,8 +19,8 @@ WORK=${WORK:-/home/ec2-user/SageMaker/work_v1}
 OUT=${OUT:-outputs/2025320513_final.csv}
 START=${START:-1}
 LARGE="--base-model intfloat/e5-large --base-revision 4dc6d853a804b9c8886ede6dda8a073b7dc08a81"
-P="python pipeline.py --work-dir $WORK"
-T="python tune_meta.py"
+P="python src/pipeline.py --work-dir $WORK"
+T="python src/tune_meta.py"
 META="--gammas 4 4 4 0 0"           # metadata twin: review-year, helpful-vote, verified-share gaps
 mkdir -p outputs logs "$WORK/val" "$WORK/full"
 stage() { [ "$1" -ge "$START" ]; }
@@ -31,7 +31,7 @@ if stage 1; then
 $P encoder  --split val --name r1                        > logs/r1_encoder.log 2>&1
 $P retrieve --split val --name r1                        > logs/r1_retrieve.log 2>&1
 $P mine     --split val --name r1                        > logs/r1_mine.log 2>&1
-python make_full_neg.py --ret "$WORK/val/r1_ret.npz" --mined "$WORK/val/r1_neg.json" \
+python src/make_full_neg.py --ret "$WORK/val/r1_ret.npz" --mined "$WORK/val/r1_neg.json" \
             --out "$WORK/full/r1all_neg.json"            > logs/r1_fullneg.log 2>&1
 fi
 
@@ -77,7 +77,7 @@ $P rerank   --split full --name fin --rerank-k 30        >> logs/final.log 2>&1
 $T test --dump "$WORK/full/r5_twdump_test.npz" --dump2 "$WORK/full/r7_twdump_test.npz" --w2 0.5 $META \
         --k 30 --ce-ret "$WORK/full/fin_ret.npz" --ce "$WORK/full/fin_ce.npy" --ce-weight 1 \
         --output outputs/final_v1.csv                    >> logs/final.log 2>&1
-python check_submission.py outputs/final_v1.csv
+python src/check_submission.py outputs/final_v1.csv
 fi
 
 # 7. Content ranker (LightGBM LambdaRank over the top 50, cross-fitted on the 4,000 held-out sets)
@@ -89,9 +89,9 @@ fi
 if stage 7; then
 mkdir -p "$WORK/splade"
 for k in catalog val3 test; do
-  python local_splade.py --fp16 --kind $k --out "$WORK/splade/$k.npz" > logs/splade_$k.log 2>&1
+  python src/local_splade.py --fp16 --kind $k --out "$WORK/splade/$k.npz" > logs/splade_$k.log 2>&1
 done
-python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
+python src/content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
        --splade-cat "$WORK/splade/catalog.npz" --splade-val "$WORK/splade/val3.npz" \
        --splade-test "$WORK/splade/test.npz" \
        --test-dumps "$WORK/full/r5_twdump_test.npz" "$WORK/full/r7_twdump_test.npz" \
@@ -104,7 +104,7 @@ $T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_t
         --k 30 --ce-ret "$WORK/full/finy_ret.npz" --ce "$WORK/full/finy_ce.npy" --ce-weight 1 \
         --output outputs/final_v2.csv --pseudo-out "$WORK/full/fin_pseudo.json" \
         --pseudo-threshold 0.8                           >> logs/final_y.log 2>&1
-python check_submission.py outputs/final_v2.csv
+python src/check_submission.py outputs/final_v2.csv
 fi
 
 # 8. Self-training round 2: a third E5-large encoder (r8, r7 recipe, seed 7) trained on all labeled
@@ -116,7 +116,7 @@ if stage 8; then
 $P encoder  --split full --name r8 $LARGE --pair-weight 0.5 --negatives "$WORK/full/r1all_neg.json" \
             --pseudo "$WORK/full/fin_pseudo.json" --seed 7 --amp fp16 --data-parallel > logs/r8_encoder.log 2>&1
 $P twin     --split full --name r8 --twin-dump "$WORK/full/r8_twdump_test.npz" > logs/r8_dump_test.log 2>&1
-python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
+python src/content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
        --splade-cat "$WORK/splade/catalog.npz" --splade-val "$WORK/splade/val3.npz" \
        --splade-test "$WORK/splade/test.npz" \
        --test-dumps "$WORK/full/r8_twdump_test.npz" --out-test "$WORK/full/r8y_twdump_test.npz" > logs/content_ltr_r8.log 2>&1
@@ -124,7 +124,7 @@ $T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_t
         --dump3 "$WORK/full/r8y_twdump_test.npz" --w3 0.33 $META \
         --k 30 --ret-out "$WORK/full/fin8_ret.npz" --ce-ret "$WORK/full/finy_ret.npz" \
         --ce "$WORK/full/finy_ce.npy" --ce-weight 1 --output outputs/final_r8_noce.csv > logs/final_r8.log 2>&1
-python local_ce_fill.py --ret "$WORK/full/fin8_ret.npz" --old-ret "$WORK/full/finy_ret.npz" \
+python src/local_ce_fill.py --ret "$WORK/full/fin8_ret.npz" --old-ret "$WORK/full/finy_ret.npz" \
        --old-ce "$WORK/full/finy_ce.npy" --model "$WORK/val/r3_cross" --out "$WORK/full/fin8_ce.npy" \
        --batch-size 64                                   >> logs/final_r8.log 2>&1
 $T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_test.npz" --w2 0.5 \
@@ -132,7 +132,7 @@ $T test --dump "$WORK/full/r5y_twdump_test.npz" --dump2 "$WORK/full/r7y_twdump_t
         --k 30 --ce-ret "$WORK/full/fin8_ret.npz" --ce "$WORK/full/fin8_ce.npy" --ce-weight 1 \
         --output "$OUT" --pseudo-out "$WORK/full/fin8_pseudo.json" \
         --pseudo-threshold 0.8                           >> logs/final_r8.log 2>&1
-python check_submission.py "$OUT"
+python src/check_submission.py "$OUT"
 fi
 
 # 9. Self-training round 3: a fourth E5-large encoder (r9, r8 recipe, seed 13) trained on all labeled
@@ -145,19 +145,19 @@ if stage 9; then
 $P encoder  --split full --name r9 $LARGE --pair-weight 0.5 --negatives "$WORK/full/r1all_neg.json" \
             --pseudo "$WORK/full/fin8_pseudo.json" --seed 13 --amp fp16 --data-parallel > logs/r9_encoder.log 2>&1
 $P twin     --split full --name r9 --twin-dump "$WORK/full/r9_twdump_test.npz" > logs/r9_dump_test.log 2>&1
-python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
+python src/content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
        --splade-cat "$WORK/splade/catalog.npz" --splade-val "$WORK/splade/val3.npz" \
        --splade-test "$WORK/splade/test.npz" \
        --test-dumps "$WORK/full/r9_twdump_test.npz" --out-test "$WORK/full/r9y_twdump_test.npz" > logs/content_ltr_r9.log 2>&1
 $T test $B9 $META --k 30 --ret-out "$WORK/full/fin9_ret.npz" --ce-ret "$WORK/full/fin8_ret.npz" \
         --ce "$WORK/full/fin8_ce.npy" --ce-weight 1 --output outputs/final_r9_noce.csv > logs/final_r9.log 2>&1
-python local_ce_fill.py --ret "$WORK/full/fin9_ret.npz" --old-ret "$WORK/full/fin8_ret.npz" \
+python src/local_ce_fill.py --ret "$WORK/full/fin9_ret.npz" --old-ret "$WORK/full/fin8_ret.npz" \
        --old-ce "$WORK/full/fin8_ce.npy" --model "$WORK/val/r3_cross" --out "$WORK/full/fin9_ce.npy" \
        --batch-size 64                                   >> logs/final_r9.log 2>&1
 $T test $B9 $META --k 30 --ce-ret "$WORK/full/fin9_ret.npz" --ce "$WORK/full/fin9_ce.npy" --ce-weight 1 \
         --output outputs/final_r9_4way.csv --pseudo-out "$WORK/full/fin9_pseudo.json" \
         --pseudo-threshold 0.8                           >> logs/final_r9.log 2>&1
-python check_submission.py outputs/final_r9_4way.csv
+python src/check_submission.py outputs/final_r9_4way.csv
 fi
 
 # 10. Category prior correction (CPU, ~3 min). Training sets follow fixed per-category quotas
@@ -166,10 +166,10 @@ fi
 #     LinearSVC), top-1 counts per category in the stage-9 ranking, then each product gets
 #     alpha * 0.02 * log((40+5)/(count+5)) added after the cross-encoder (alpha 5).
 if stage 10; then
-python category_prior.py --submission outputs/final_r9_4way.csv --out "$WORK/full/cat_bias.npy" > logs/category_prior.log 2>&1
+python src/category_prior.py --submission outputs/final_r9_4way.csv --out "$WORK/full/cat_bias.npy" > logs/category_prior.log 2>&1
 $T test $B9 $META --k 30 --ce-ret "$WORK/full/fin9_ret.npz" --ce "$WORK/full/fin9_ce.npy" --ce-weight 1 \
         --cat-bias "$WORK/full/cat_bias.npy" --cat-alpha 5 --output "$OUT" >> logs/category_prior.log 2>&1
-python check_submission.py "$OUT"
+python src/check_submission.py "$OUT"
 fi
 
 # 11. Self-training round 4 (T4 x2, ~6.5 h): fifth E5-large encoder (r10, seed 21) on all labeled sets
@@ -180,20 +180,20 @@ if stage 11; then
 $P encoder  --split full --name r10 $LARGE --pair-weight 0.5 --negatives "$WORK/full/r1all_neg.json" \
             --pseudo "$WORK/full/fin9_pseudo.json" --seed 21 --amp fp16 --data-parallel > logs/r10_encoder.log 2>&1
 $P twin     --split full --name r10 --twin-dump "$WORK/full/r10_twdump_test.npz" > logs/r10_dump_test.log 2>&1
-python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
+python src/content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
        --splade-cat "$WORK/splade/catalog.npz" --splade-val "$WORK/splade/val3.npz" \
        --splade-test "$WORK/splade/test.npz" \
        --test-dumps "$WORK/full/r10_twdump_test.npz" --out-test "$WORK/full/r10y_twdump_test.npz" > logs/content_ltr_r10.log 2>&1
 B10="$B9 --dump5 $WORK/full/r10y_twdump_test.npz --w5 0.2"
 $T test $B10 $META --k 30 --ret-out "$WORK/full/fin10_ret.npz" --ce-ret "$WORK/full/fin9_ret.npz" \
         --ce "$WORK/full/fin9_ce.npy" --ce-weight 1 --output outputs/final_r10_noce.csv > logs/final_r10.log 2>&1
-python local_ce_fill.py --ret "$WORK/full/fin10_ret.npz" --old-ret "$WORK/full/fin9_ret.npz" \
+python src/local_ce_fill.py --ret "$WORK/full/fin10_ret.npz" --old-ret "$WORK/full/fin9_ret.npz" \
        --old-ce "$WORK/full/fin9_ce.npy" --model "$WORK/val/r3_cross" --out "$WORK/full/fin10_ce.npy" \
        --batch-size 64                                   >> logs/final_r10.log 2>&1
 $T test $B10 $META --k 30 --ce-ret "$WORK/full/fin10_ret.npz" --ce "$WORK/full/fin10_ce.npy" --ce-weight 1 \
         --output outputs/final_r10_5way.csv              >> logs/final_r10.log 2>&1
-python category_prior.py --submission outputs/final_r10_5way.csv --out "$WORK/full/cat_bias10.npy" >> logs/final_r10.log 2>&1
+python src/category_prior.py --submission outputs/final_r10_5way.csv --out "$WORK/full/cat_bias10.npy" >> logs/final_r10.log 2>&1
 $T test $B10 $META --k 30 --ce-ret "$WORK/full/fin10_ret.npz" --ce "$WORK/full/fin10_ce.npy" --ce-weight 1 \
         --cat-bias "$WORK/full/cat_bias10.npy" --cat-alpha 4 --output "$OUT" >> logs/final_r10.log 2>&1
-python check_submission.py "$OUT"
+python src/check_submission.py "$OUT"
 fi

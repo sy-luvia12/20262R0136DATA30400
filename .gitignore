@@ -12,3 +12,7 @@ outputs/
 
 # Keep the supplied assignment brief local
 /final_project.pdf
+
+# Report drafts stay local (the report is submitted on LMS)
+report/
+report_cases.md

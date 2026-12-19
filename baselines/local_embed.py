@@ -6,6 +6,8 @@ Embeddings are L2-normalised mean-pooled vectors saved as float16 .npy files.
     python local_embed.py --model ~/bda_artifacts/r5_large_val --kind catalog --out emb/r5_catalog.npy
     python local_embed.py --model ~/bda_artifacts/r5_large_val --kind val_reviews --out emb/r5_val_rev.npy
 """
+import sys as _sys, pathlib as _pl
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "src"))  # shared modules live in src/
 import argparse
 import time
 from pathlib import Path

@@ -9,6 +9,8 @@ catalog products with the highest cosine similarity.
   python local_embed.py --model E5_LARGE_DIR --kind catalog   --out emb/catalog.npy
   python zeroshot_submit.py --test emb/test_sets.npy --catalog emb/catalog.npy --output outputs/zeroshot.csv
 """
+import sys as _sys, pathlib as _pl
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "src"))  # shared modules live in src/
 import argparse
 import csv
 import json

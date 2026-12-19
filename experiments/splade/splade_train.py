@@ -17,6 +17,8 @@ reviews, test queries 5). Hard negatives come from an E5 v1 encoder's mined list
 Resumable: a checkpoint (model + optimizer + step) is written every --ckpt-every steps to
 OUT/ckpt.pt and picked up on restart (Colab sessions get cut).
 """
+import sys as _sys, pathlib as _pl
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "src"))  # shared modules live in src/
 import argparse
 import json
 import random

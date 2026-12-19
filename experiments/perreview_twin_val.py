@@ -8,6 +8,8 @@ Needs local_embed.py outputs r5_val_reviews.npy and r5_train_reviews.npy.
     python perreview_twin_val.py OUTDIR
     python tune_meta.py val --dump OUTDIR/r5_pm2.npz --gammas 4 4 4 0 0 --temp 0.01 --beta 0.3
 """
+import sys as _sys, pathlib as _pl
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "src"))  # shared modules live in src/
 import random, sys, numpy as np, torch
 import dense_retrieval as dr, pipeline as pl
 from pathlib import Path

@@ -1,6 +1,6 @@
 """Category prior variants on the saved final scores (tune_meta.py --scores-out), experiment 29b.
 Usage: python category_variants.py WORKDIR (needs fin9_scores.npz, item_cat.npy, item_prob.npy, cats.json)."""
-import sys,json,csv; sys.path.insert(0,'.')
+import sys,json,csv; sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 import numpy as np
 from pathlib import Path
 import tune_meta as tm

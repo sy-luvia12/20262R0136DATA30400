@@ -1,4 +1,6 @@
 """Probe: LambdaRank on cached test candidates, excluding products linked to training reviews."""
+import sys as _sys, pathlib as _pl
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "src"))  # shared modules live in src/
 import json, pickle
 import numpy as np
 from lightgbm import LGBMRanker

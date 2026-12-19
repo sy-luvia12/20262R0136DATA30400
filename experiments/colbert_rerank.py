@@ -18,6 +18,8 @@ candidate list is encoded once and scored right away against the queries that li
 """
 
 from __future__ import annotations
+import sys as _sys, pathlib as _pl
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "src"))  # shared modules live in src/
 
 import argparse
 import time
