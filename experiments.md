@@ -711,3 +711,36 @@ Fine-tuning the dual encoder adds +0.292 over zero-shot E5-large (0.472 -> 0.764
 the dual encoder (twin evidence, normalisation, content ranker, blend, cross-encoder, category prior)
 adds another +0.109 (0.764 -> 0.872).
 
+## 32. Fifth E5-large encoder (r10): self-training round 4, with the category prior
+
+r10 = r9 recipe (E5-large v1 @4dc6d853, pair weight 0.5, full negatives, fp16, 2-GPU data parallel)
+with seed 21 and pseudo-labels from the stage-9 four-way final at threshold 0.8 (13,187 sets,
+`fin9_pseudo.json`). Kaggle T4 x2: 3,111 steps, 5 h 57 min training + 25 min dump, final loss
+about 0.16. Same content ranker (lam 0.04, year and SPLADE features), blended after r9 with `--w5`.
+
+Five-way blend without the category prior, cross-encoder scores from the four-way union (pairs new
+to r10 get the row minimum, 1.4-8.5% of pairs):
+
+| w5 | 0.2 | 0.33 | 0.4 | 0.5 | 0.6 |
+|---|---|---|---|---|---|
+| Kaggle public | 0.87048 | 0.87007 | 0.86927 | 0.86755 | 0.86776 |
+
+r10 adds +0.0012 at w5 0.2 over the four-way final (0.86927) and hurts above 0.4. Category prior
+(stage 10) recomputed on each five-way ranking:
+
+| variant | alpha 3 | 3.5 | 4 | 4.5 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| w5 0.2, nofill | 0.87279 | 0.87279 | 0.87340 | | 0.87279 | 0.87249 |
+| w5 0.33, nofill | | | 0.87319 | | 0.87319 | |
+| w5 0.2, filled CE | | | **0.87350** | 0.87299 | 0.87289 | |
+| w5 0.33, filled CE | | | 0.87340 | 0.87340 | | |
+
+Filled CE: the 28,730 top-30 pairs new to the five-way rankings (w5 0.2/0.33/0.4) were scored with
+the same E5-base cross-encoder on Kaggle (`local_ce_fill.py`, union of 70 candidates per query;
+the 1,361,330 known pairs match the stored scores exactly). With r10 the optimum alpha moves from 5
+to 4, plausibly because the stronger blend already leans less toward large categories.
+
+**Final:** w5 0.2, filled CE, alpha 4 (`run_all.sh` stage 11) = `outputs/2025320513_final.csv`
+(= `outputs/v10_w5_0.2_fill_cat4.0.csv`), Kaggle public **0.87350** (+0.0012 over the stage-10 final).
+The alpha 3-6 range spans only 0.87249-0.87350, so the choice of 4 over 5 is within public noise.
+

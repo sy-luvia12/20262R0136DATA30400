@@ -1,6 +1,6 @@
 #!/bin/bash
 # Reproduce the final submission end to end on one CUDA GPU (SageMaker ml.g6.2xlarge, L4 24 GB).
-# Every stage is seeded (random, numpy, torch, cuda). Total time is about 18 hours.
+# Every stage is seeded (random, numpy, torch, cuda). Total time is about 25 hours.
 #
 #   ./run_all.sh                      # writes outputs/2025320513_final.csv
 #   WORK=/tmp/work ./run_all.sh       # keep intermediate files elsewhere
@@ -139,6 +139,8 @@ fi
 #    sets + the 13,012 confident stage-8 predictions (p >= 0.8); trained on a Kaggle T4 x2 (6 h).
 #    Its dump gets the same content ranker and joins the blend with weight 0.5 (after r8). The new
 #    top-30 pairs are scored with the same cross-encoder (local_ce_fill.py).
+B9="--dump $WORK/full/r5y_twdump_test.npz --dump2 $WORK/full/r7y_twdump_test.npz --w2 0.5
+    --dump3 $WORK/full/r8y_twdump_test.npz --w3 0.33 --dump4 $WORK/full/r9y_twdump_test.npz --w4 0.5"
 if stage 9; then
 $P encoder  --split full --name r9 $LARGE --pair-weight 0.5 --negatives "$WORK/full/r1all_neg.json" \
             --pseudo "$WORK/full/fin8_pseudo.json" --seed 13 --amp fp16 --data-parallel > logs/r9_encoder.log 2>&1
@@ -147,15 +149,14 @@ python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --yea
        --splade-cat "$WORK/splade/catalog.npz" --splade-val "$WORK/splade/val3.npz" \
        --splade-test "$WORK/splade/test.npz" \
        --test-dumps "$WORK/full/r9_twdump_test.npz" --out-test "$WORK/full/r9y_twdump_test.npz" > logs/content_ltr_r9.log 2>&1
-B9="--dump $WORK/full/r5y_twdump_test.npz --dump2 $WORK/full/r7y_twdump_test.npz --w2 0.5
-    --dump3 $WORK/full/r8y_twdump_test.npz --w3 0.33 --dump4 $WORK/full/r9y_twdump_test.npz --w4 0.5"
 $T test $B9 $META --k 30 --ret-out "$WORK/full/fin9_ret.npz" --ce-ret "$WORK/full/fin8_ret.npz" \
         --ce "$WORK/full/fin8_ce.npy" --ce-weight 1 --output outputs/final_r9_noce.csv > logs/final_r9.log 2>&1
 python local_ce_fill.py --ret "$WORK/full/fin9_ret.npz" --old-ret "$WORK/full/fin8_ret.npz" \
        --old-ce "$WORK/full/fin8_ce.npy" --model "$WORK/val/r3_cross" --out "$WORK/full/fin9_ce.npy" \
        --batch-size 64                                   >> logs/final_r9.log 2>&1
 $T test $B9 $META --k 30 --ce-ret "$WORK/full/fin9_ret.npz" --ce "$WORK/full/fin9_ce.npy" --ce-weight 1 \
-        --output outputs/final_r9_4way.csv               >> logs/final_r9.log 2>&1
+        --output outputs/final_r9_4way.csv --pseudo-out "$WORK/full/fin9_pseudo.json" \
+        --pseudo-threshold 0.8                           >> logs/final_r9.log 2>&1
 python check_submission.py outputs/final_r9_4way.csv
 fi
 
@@ -168,5 +169,31 @@ if stage 10; then
 python category_prior.py --submission outputs/final_r9_4way.csv --out "$WORK/full/cat_bias.npy" > logs/category_prior.log 2>&1
 $T test $B9 $META --k 30 --ce-ret "$WORK/full/fin9_ret.npz" --ce "$WORK/full/fin9_ce.npy" --ce-weight 1 \
         --cat-bias "$WORK/full/cat_bias.npy" --cat-alpha 5 --output "$OUT" >> logs/category_prior.log 2>&1
+python check_submission.py "$OUT"
+fi
+
+# 11. Self-training round 4 (T4 x2, ~6.5 h): fifth E5-large encoder (r10, seed 21) on all labeled sets
+#     plus the 13,187 confident stage-9 predictions. Same content ranker; five-way blend (r10 weight
+#     0.2); the new top-30 pairs get cross-encoder scores; then the stage-10 category prior, recomputed
+#     on the five-way ranking, with alpha 4.
+if stage 11; then
+$P encoder  --split full --name r10 $LARGE --pair-weight 0.5 --negatives "$WORK/full/r1all_neg.json" \
+            --pseudo "$WORK/full/fin9_pseudo.json" --seed 21 --amp fp16 --data-parallel > logs/r10_encoder.log 2>&1
+$P twin     --split full --name r10 --twin-dump "$WORK/full/r10_twdump_test.npz" > logs/r10_dump_test.log 2>&1
+python content_ltr.py --val-dump "$WORK/val/r5_twdump_val.npz" --lams 0.04 --year-feature --year-actual \
+       --splade-cat "$WORK/splade/catalog.npz" --splade-val "$WORK/splade/val3.npz" \
+       --splade-test "$WORK/splade/test.npz" \
+       --test-dumps "$WORK/full/r10_twdump_test.npz" --out-test "$WORK/full/r10y_twdump_test.npz" > logs/content_ltr_r10.log 2>&1
+B10="$B9 --dump5 $WORK/full/r10y_twdump_test.npz --w5 0.2"
+$T test $B10 $META --k 30 --ret-out "$WORK/full/fin10_ret.npz" --ce-ret "$WORK/full/fin9_ret.npz" \
+        --ce "$WORK/full/fin9_ce.npy" --ce-weight 1 --output outputs/final_r10_noce.csv > logs/final_r10.log 2>&1
+python local_ce_fill.py --ret "$WORK/full/fin10_ret.npz" --old-ret "$WORK/full/fin9_ret.npz" \
+       --old-ce "$WORK/full/fin9_ce.npy" --model "$WORK/val/r3_cross" --out "$WORK/full/fin10_ce.npy" \
+       --batch-size 64                                   >> logs/final_r10.log 2>&1
+$T test $B10 $META --k 30 --ce-ret "$WORK/full/fin10_ret.npz" --ce "$WORK/full/fin10_ce.npy" --ce-weight 1 \
+        --output outputs/final_r10_5way.csv              >> logs/final_r10.log 2>&1
+python category_prior.py --submission outputs/final_r10_5way.csv --out "$WORK/full/cat_bias10.npy" >> logs/final_r10.log 2>&1
+$T test $B10 $META --k 30 --ce-ret "$WORK/full/fin10_ret.npz" --ce "$WORK/full/fin10_ce.npy" --ce-weight 1 \
+        --cat-bias "$WORK/full/cat_bias10.npy" --cat-alpha 4 --output "$OUT" >> logs/final_r10.log 2>&1
 python check_submission.py "$OUT"
 fi
