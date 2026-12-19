@@ -700,8 +700,14 @@ the TA later ruled out, so the report table uses E5 v1 runs instead:
 | Method (E5 v1 only) | Kaggle public |
 |---|---|
 | BM25 (experiment 0) | 0.26216 |
+| Zero-shot dense retrieval: pretrained intfloat/e5-large (E5 v1 @4dc6d853), no fine-tuning, cosine top 10 (`local_embed.py`, `zeroshot_submit.py`; Mac MPS fp16, 27 min queries + 55 min catalog) | 0.47205 |
 | Fine-tuned E5-large dual encoder r7, dense retrieval only (product cosine top 10 from the r7 test dump; no twin, LTR, cross-encoder or normalisation) | 0.76362 |
 | + twin evidence and column normalisation, r5 (§15) | 0.83694 |
 | + content LambdaRank, r5 (§16) | 0.83714 |
 | LambdaRank stacker over all signals, r5 (§15) | 0.81428 |
 | Final (§30) | 0.87229 |
+
+Fine-tuning the dual encoder adds +0.292 over zero-shot E5-large (0.472 -> 0.764); everything after
+the dual encoder (twin evidence, normalisation, content ranker, blend, cross-encoder, category prior)
+adds another +0.109 (0.764 -> 0.872).
+
