@@ -77,8 +77,8 @@ are shared separately:
 **Download:** [`bda_final_artifacts.zip`](https://drive.google.com/drive/folders/1fjv1DszVxn1phf2kC-yz9OI37rYpxfjU) (2.1 GB, Google Drive, MD5 `81ff68e565a52c7d2a74ccf3125b81eb`)
 
 Extract it in the repository root. This creates `work/` in the layout `run_all.sh` uses, with
-`work/MD5SUMS` for checking the files. Then the final submission can be rebuilt on CPU in about a
-minute. The script runs the last command of stage 11 on the saved files:
+`work/MD5SUMS` for checking the files. With the course data in `data/` (see [Data](#data)), the final
+submission can then be rebuilt on CPU in about a minute. The script runs the last command of stage 11 on the saved files:
 
 ```bash
 python -m pip install -r requirements.txt   # NumPy only
