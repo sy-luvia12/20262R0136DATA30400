@@ -137,6 +137,7 @@ def validate(index: BM25Index, item_ids: list[str], train: list[dict], fraction:
 def make_submission(index: BM25Index, item_ids: list[str], test: list[dict], output: Path) -> None:
     fieldnames = ["query_id"] + [f"item_id_{rank}" for rank in range(1, TOP_K + 1)]
     started = time.time()
+    output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
@@ -155,7 +156,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("validate", "test"), default="validate")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
-    parser.add_argument("--output", type=Path, default=Path("2025320513_final.csv"))
+    parser.add_argument("--output", type=Path, default=Path("outputs/2025320513_bm25.csv"))
     parser.add_argument("--validation-fraction", type=float, default=0.2)
     args = parser.parse_args()
 

@@ -1,8 +1,8 @@
 # DATA304 Final Project
 
-This repository will contain the reproducible code for the DATA304 final project.
-The first baseline ranks catalog products for each query by BM25 similarity between
-the concatenated five reviews and product metadata.
+This repository contains the code that reproduces our final Kaggle submission for the DATA304
+review-to-product matching task (`outputs/2025320513_final.csv`, public Recall@10 0.87350), as
+well as the BM25 and dense-retrieval baselines reported in the paper.
 
 ## Data
 
@@ -14,38 +14,6 @@ Download the course-provided `project_release.zip` and extract these files into 
 - `category_taxonomy.txt`
 
 The data directory is excluded from Git because the course distributes it separately.
-
-## Run the BM25 baseline
-
-The baseline uses Python and NumPy and runs on CPU; it does not require the GPU.
-
-```bash
-python3 bm25_baseline.py --mode validate --data-dir data
-python3 bm25_baseline.py --mode test --data-dir data --output 2025320513_final.csv
-```
-
-Install NumPy first if it is not already available:
-
-```bash
-python3 -m pip install numpy
-```
-
-Validation uses a deterministic 20% holdout from `train_gold.json` and reports
-Recall@10. The test mode writes the Kaggle CSV with columns `query_id` and
-`item_id_1` through `item_id_10`. The final Kaggle filename must use the assigned
-student ID: `2025320513_final.csv`. Keep iteration files separate, such as
-`2025320513_v03.csv`, and use `_final.csv` for the final result.
-
-## Reproducibility
-
-The BM25 baseline is deterministic. It tokenizes product titles, stores, features,
-descriptions, and the concatenation of the five review texts. The title and store
-are repeated once in the indexed document to give those fields additional weight.
-
-## Experiment log
-
-See [`experiments.md`](experiments.md) for the Korean log of changes, reasons,
-validation scores, and Kaggle public scores for each experiment.
 
 ## Final pipeline (reproduces the best submission)
 
@@ -79,7 +47,7 @@ PyTorch, CUDA, cuDNN deterministic).
 Validation numbers for every step and the Kaggle public score of each submission are in
 [`experiments.md`](experiments.md).
 
-### Data and model rules
+## Data and model rules
 
 - Only the course files in `data/` are used. Test reviews are used without labels.
 - Pretrained models, all with documented training data and none trained on Amazon review data:
@@ -88,10 +56,27 @@ Validation numbers for every step and the Kaggle public score of each submission
   pinned in the code. E5 v2 models are not used in the final pipeline.
 - No LLM is used anywhere in the pipeline, and no external API is called.
 
-## Earlier GPU experiments (dense_retrieval.py; not part of the final pipeline)
+## BM25 baseline
 
-Run `dense_retrieval.py` from the SageMaker notebook after placing the four course
-data files in `data/` and installing `requirements-gpu.txt`.
+The baseline uses only Python and NumPy and runs on CPU.
+
+```bash
+python3 -m pip install numpy
+python3 bm25_baseline.py --mode validate --data-dir data
+python3 bm25_baseline.py --mode test --data-dir data --output outputs/2025320513_bm25.csv
+```
+
+Validation uses a deterministic 20% holdout from `train_gold.json` and reports Recall@10. Test
+mode writes a Kaggle CSV with the columns `query_id` and `item_id_1` to `item_id_10`.
+
+The baseline is deterministic. It tokenizes product titles, stores, features, descriptions and
+the concatenation of the five review texts; the title and store are repeated once in the
+indexed document to give those fields additional weight.
+
+## Dense-retrieval experiments (`dense_retrieval.py`, not part of the final pipeline)
+
+These are the earlier dense, hybrid and learning-to-rank experiments. Run them from the
+SageMaker notebook with the four data files in `data/`.
 
 ```bash
 python -m pip install -r requirements-gpu.txt
@@ -104,11 +89,16 @@ python dense_retrieval.py --mode review_mean_validate --data-dir data --epochs 1
 python dense_retrieval.py --mode finetune_validate --data-dir data --epochs 1 \
   --words-per-review 100
 python dense_retrieval.py --mode submit --data-dir data --epochs 1 \
-  --output outputs/2025320513_final.csv
+  --output outputs/2025320513_dense.csv
 python dense_retrieval.py --mode stage2_submit --data-dir data --epochs 1 \
-  --output outputs/2025320513_v03.csv
+  --output outputs/2025320513_dense_stage2.csv
 ```
 
-The dense experiment requires the assigned SageMaker CUDA GPU. It uses the pinned
+These experiments need a CUDA GPU. It uses the pinned
 `intfloat/e5-base` (E5 v1) model revision and keeps its model cache under
 `/home/ec2-user/SageMaker/hf` so the cache survives instance stops.
+
+## Experiment log
+
+[`experiments.md`](experiments.md) (in Korean) records every change, its motivation, the
+validation score and the Kaggle public score.

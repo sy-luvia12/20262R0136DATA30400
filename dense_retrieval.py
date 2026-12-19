@@ -627,7 +627,7 @@ def parse_args():
     parser.add_argument("--mode", choices=("dense_validate", "finetune_validate", "hybrid_validate", "ltr_validate", "review_mean_validate", "stage2_validate", "stage2_submit", "submit"), required=True)
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--cache-dir", type=Path, default=Path("/home/ec2-user/SageMaker/hf"))
-    parser.add_argument("--output", type=Path, default=Path("outputs/2025320513_final.csv"))
+    parser.add_argument("--output", type=Path, default=Path("outputs/2025320513_dense.csv"))
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--validation-fraction", type=float, default=0.2)
     parser.add_argument("--batch-size", type=int, default=16)
