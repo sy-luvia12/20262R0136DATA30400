@@ -81,6 +81,7 @@ Extract it in the repository root. This creates `work/` in the layout `run_all.s
 minute. The script runs the last command of stage 11 on the saved files:
 
 ```bash
+python -m pip install -r requirements.txt   # NumPy only
 ./reproduce_final.sh   # writes outputs/2025320513_final.csv, identical to the submitted file
 ```
 
