@@ -4,7 +4,7 @@ pipeline.py mine only covers the 16,000 training-split queries; the 4,000 held-o
 were retrieved as evaluation queries (eval_idx). Both are labeled training data, so their
 negatives are their retrieved products minus the gold product.
 
-  python make_full_neg.py --ret work/val/r1_ret.npz --mined work/val/r1_neg.json --out work/full/r1all_neg.json
+  python src/make_full_neg.py --ret work/val/r1_ret.npz --mined work/val/r1_neg.json --out work/full/r1all_neg.json
 """
 
 import argparse

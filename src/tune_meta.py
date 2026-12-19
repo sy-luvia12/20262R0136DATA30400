@@ -9,8 +9,8 @@ added to each labeled set's product. meta_f are per-review-set means of review t
 votes, verified-purchase share, log review length and rating; reviews of one product agree on
 them (half-split correlations 0.92, 0.86, 0.69, 0.60, 0.34 on the training sets).
 
-  python tune_meta.py val  --dump work/val/r5_twdump_val.npz            # grid search, prints R@10
-  python tune_meta.py test --dump work/full/r5_twdump_test.npz --gammas ... --output out.csv
+  python src/tune_meta.py val  --dump work/val/r5_twdump_val.npz            # grid search, prints R@10
+  python src/tune_meta.py test --dump work/full/r5_twdump_test.npz --gammas ... --output out.csv
 """
 
 from __future__ import annotations

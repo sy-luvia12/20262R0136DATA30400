@@ -18,8 +18,8 @@ Validation mirrors the test setting: query = 3 reviews of a held-out product; fo
 other 2 reviews are added as a labeled review set (the product is "seen", like ~half of the test
 products), and those products count as labeled for the category feature, the rest do not.
 
-  python stack_ltr.py val  --dump work/val/r5_twdump_val.npz                  # 5-fold CV recall
-  python stack_ltr.py test --dump work/val/r5_twdump_val.npz \
+  python src/stack_ltr.py val  --dump work/val/r5_twdump_val.npz                  # 5-fold CV recall
+  python src/stack_ltr.py test --dump work/val/r5_twdump_val.npz \
       --test-dumps work/full/r5_twdump_test.npz work/full/r7_twdump_test.npz --output out.csv
 """
 

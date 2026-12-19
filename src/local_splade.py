@@ -8,9 +8,9 @@ No fine-tuning here: the scores are an extra lexical-semantic feature for conten
 
 Output: scipy CSR matrix (.npz), one row per text.
 
-    python local_splade.py --kind catalog --out ~/bda_artifacts/splade/catalog.npz
-    python local_splade.py --kind val3    --out ~/bda_artifacts/splade/val3.npz    # first 3 reviews (dump order)
-    python local_splade.py --kind test    --out ~/bda_artifacts/splade/test.npz
+    python src/local_splade.py --kind catalog --out work/splade/catalog.npz
+    python src/local_splade.py --kind val3    --out work/splade/val3.npz    # first 3 reviews (dump order)
+    python src/local_splade.py --kind test    --out work/splade/test.npz
 """
 import argparse
 import time

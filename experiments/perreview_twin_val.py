@@ -5,18 +5,18 @@ cosine between the query's 3 reviews and the labeled set's reviews, mix it into 
 as (cos + a*pairmean)/(1+a), and write dumps that tune_meta.py scores as usual.
 Needs local_embed.py outputs r5_val_reviews.npy and r5_train_reviews.npy.
 
-    python perreview_twin_val.py OUTDIR
-    python tune_meta.py val --dump OUTDIR/r5_pm2.npz --gammas 4 4 4 0 0 --temp 0.01 --beta 0.3
+    python experiments/perreview_twin_val.py OUTDIR
+    python src/tune_meta.py val --dump OUTDIR/r5_pm2.npz --gammas 4 4 4 0 0 --temp 0.01 --beta 0.3
 """
 import sys as _sys, pathlib as _pl
 _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "src"))  # shared modules live in src/
 import random, sys, numpy as np, torch
 import dense_retrieval as dr, pipeline as pl
 from pathlib import Path
-E=Path.home()/'bda_artifacts/emb'; out=sys.argv[1]
+E=Path('work/emb'); out=sys.argv[1]
 cat,train,test=pl.load_data(Path('data')); tr,val,_=pl.split_queries(train,test,'val')
 tw=sorted(random.Random(dr.SEED).sample(range(len(val)),len(val)//2))
-d=np.load(Path.home()/'bda_artifacts/dumps/val_r5_twdump_val.npz')
+d=np.load(Path('work/val/r5_twdump_val.npz'))
 R=torch.from_numpy(np.load(E/'r5_val_reviews.npy')).float().view(len(val),5,-1)
 TR=torch.from_numpy(np.load(E/'r5_train_reviews.npy')).float().view(len(tr),5,-1)
 L=torch.zeros(len(tr)+len(tw),5,R.shape[-1]); Lm=torch.zeros(len(tr)+len(tw),5,dtype=torch.bool)

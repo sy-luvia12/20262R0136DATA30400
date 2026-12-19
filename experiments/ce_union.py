@@ -1,7 +1,7 @@
 """Merge several candidate files into one (old candidates first) so local_ce_fill.py can score
 all new pairs in one run.
 
-    python ce_union.py old_ret.npz union_ret.npz new_ret1.npz new_ret2.npz ...
+    python experiments/ce_union.py old_ret.npz union_ret.npz new_ret1.npz new_ret2.npz ...
 """
 import sys as _sys, pathlib as _pl
 _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "src"))  # shared modules live in src/

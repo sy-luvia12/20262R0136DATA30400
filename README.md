@@ -31,18 +31,25 @@ The data directory is excluded from Git because the course distributes it separa
 
 ## Final pipeline (reproduces the best submission)
 
-Run on a CUDA GPU (the final run used a SageMaker `ml.g6.2xlarge`, one NVIDIA L4) from the
-repository root, with the four data files in `data/`:
+Requirements: a CUDA GPU with at least 24 GB of memory, PyTorch with CUDA, and the four data
+files in `data/`. The full run takes about 25 hours.
 
 ```bash
 python -m pip install -r requirements-gpu.txt
 ./run_all.sh
 ```
 
-`run_all.sh` runs the scripts in `src/` stage by stage, writes `outputs/2025320513_final.csv`, and checks it
-with `src/check_submission.py`. Intermediate files go to `$WORK`; logs go to `logs/`. `START=n`
-resumes from stage n. All seeds are fixed in `seed_everything` in `src/dense_retrieval.py` (random,
-NumPy, PyTorch, CUDA, cuDNN deterministic).
+`run_all.sh` runs the scripts in `src/` stage by stage, writes `outputs/2025320513_final.csv`, and
+checks it with `src/check_submission.py`.
+
+- Intermediate files (fine-tuned models, candidate lists, scores) go to `work/`; set `WORK=...` to
+  use another folder. Logs go to `logs/`.
+- `START=n ./run_all.sh` resumes from stage n when the earlier stages' files are in `WORK`.
+- The pretrained models are downloaded from Hugging Face on first use (standard Hugging Face
+  cache; set `HF_HOME` to move it).
+- All seeds are fixed in `seed_everything` in `src/dense_retrieval.py` (random, NumPy, PyTorch,
+  CUDA, cuDNN deterministic). The submitted file was produced with stages 1-7 on one NVIDIA L4
+  (24 GB) and stages 8-11 on two NVIDIA T4; scores can differ slightly on other GPU types.
 
 | Stage | Scripts | What it does |
 |---|---|---|
@@ -87,10 +94,23 @@ The baseline is deterministic. It tokenizes product titles, stores, features, de
 the concatenation of the five review texts; the title and store are repeated once in the
 indexed document to give those fields additional weight.
 
+## Zero-shot dense baseline (`baselines/`)
+
+Pretrained E5-large v1 without fine-tuning: each test query gets the 10 products with the highest
+cosine similarity (Kaggle public 0.47205).
+
+```bash
+E5="--model intfloat/e5-large --revision 4dc6d853a804b9c8886ede6dda8a073b7dc08a81"
+python baselines/local_embed.py $E5 --kind test_sets --out work/emb/test_sets.npy
+python baselines/local_embed.py $E5 --kind catalog   --out work/emb/catalog.npy
+python baselines/zeroshot_submit.py --test work/emb/test_sets.npy --catalog work/emb/catalog.npy \
+  --output outputs/2025320513_zeroshot.csv
+```
+
 ## Dense-retrieval experiments (`src/dense_retrieval.py`, not part of the final pipeline)
 
-These are the earlier dense, hybrid and learning-to-rank experiments. Run them from the
-SageMaker notebook with the four data files in `data/`.
+Earlier dense, hybrid and learning-to-rank experiments reported in the report. They need a CUDA
+GPU and the four data files in `data/`.
 
 ```bash
 python -m pip install -r requirements-gpu.txt
@@ -107,10 +127,6 @@ python src/dense_retrieval.py --mode submit --data-dir data --epochs 1 \
 python src/dense_retrieval.py --mode stage2_submit --data-dir data --epochs 1 \
   --output outputs/2025320513_dense_stage2.csv
 ```
-
-These experiments need a CUDA GPU. It uses the pinned
-`intfloat/e5-base` (E5 v1) model revision and keeps its model cache under
-`/home/ec2-user/SageMaker/hf` so the cache survives instance stops.
 
 ## Experiment log
 

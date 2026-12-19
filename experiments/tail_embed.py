@@ -4,10 +4,10 @@ product_passage() is cut at 384 tokens, so for about a quarter of the catalog th
 description never reaches the encoder. For those products this script embeds a second view:
 the passage prefix, title and store (up to 96 tokens) followed by the last tokens of the passage.
 Products that fit keep their normal embedding (row copied from --head). The two views can then be
-averaged (see tail_eval.py / --tail-weight).
+averaged.
 
-    python tail_embed.py --model ~/bda_artifacts/r5_large_val --head ~/bda_artifacts/emb/r5_catalog.npy \
-        --out ~/bda_artifacts/emb/r5_catalog_tail.npy
+    python experiments/tail_embed.py --model work/r5_large_val --head work/emb/r5_catalog.npy \
+        --out work/emb/r5_catalog_tail.npy
 """
 
 from __future__ import annotations

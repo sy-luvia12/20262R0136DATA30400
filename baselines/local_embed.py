@@ -1,10 +1,10 @@
-"""Embed catalog passages and review texts with an exported E5 v1 encoder on Apple MPS (or CPU).
+"""Embed catalog passages and review texts with an E5 v1 encoder (CUDA, Apple MPS or CPU).
 
-The SageMaker scripts assume CUDA; this one lets the fine-tuned encoders run on a laptop.
+--model is a Hugging Face model id (with --revision) or a fine-tuned model folder.
 Embeddings are L2-normalised mean-pooled vectors saved as float16 .npy files.
 
-    python local_embed.py --model ~/bda_artifacts/r5_large_val --kind catalog --out emb/r5_catalog.npy
-    python local_embed.py --model ~/bda_artifacts/r5_large_val --kind val_reviews --out emb/r5_val_rev.npy
+    python baselines/local_embed.py --model work/r5_large_val --kind catalog --out emb/r5_catalog.npy
+    python baselines/local_embed.py --model work/r5_large_val --kind val_reviews --out emb/r5_val_rev.npy
 """
 import sys as _sys, pathlib as _pl
 _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "src"))  # shared modules live in src/
@@ -38,6 +38,7 @@ def texts_for(kind, data_dir, words):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--model", type=Path, required=True)
+    p.add_argument("--revision", default=None, help="model revision when --model is a Hugging Face id")
     p.add_argument("--kind", choices=KINDS, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--data-dir", type=Path, default=Path("data"))
@@ -47,13 +48,13 @@ def main():
     p.add_argument("--limit", type=int, default=None, help="embed only the first N texts (speed test)")
     args = p.parse_args()
 
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     texts, prefix = texts_for(args.kind, args.data_dir, args.words_per_review)
     if args.limit:
         texts = texts[:args.limit]
     max_length = args.max_length or (384 if args.kind == "catalog" else 512)
-    tok = AutoTokenizer.from_pretrained(str(args.model.expanduser()))
-    model = AutoModel.from_pretrained(str(args.model.expanduser()), dtype=torch.float16).to(device).eval()
+    tok = AutoTokenizer.from_pretrained(str(args.model.expanduser()), revision=args.revision)
+    model = AutoModel.from_pretrained(str(args.model.expanduser()), revision=args.revision, dtype=torch.float16).to(device).eval()
 
     order = np.argsort([-len(t) for t in texts])
     out = np.zeros((len(texts), model.config.hidden_size), dtype=np.float16)

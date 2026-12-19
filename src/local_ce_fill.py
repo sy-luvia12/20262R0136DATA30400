@@ -5,9 +5,9 @@ When the candidate list changes (e.g. after content_ltr.py), tune_meta.py would 
 only those missing pairs with the same cross-encoder (pipeline.py ce_logits: mean pooling +
 linear head), keeps the old scores for the rest, and writes scores aligned with the new file.
 
-    python local_ce_fill.py --ret new_ret.npz --old-ret fin_ret.npz --old-ce fin_ce.npy \
-        --model ~/bda_artifacts/r3_cross_base_val --out new_ce.npy
-    python local_ce_fill.py ... --check 2000     # rescore 2,000 known pairs, compare with the old scores
+    python src/local_ce_fill.py --ret new_ret.npz --old-ret fin_ret.npz --old-ce fin_ce.npy \
+        --model work/val/r3_cross --out new_ce.npy
+    python src/local_ce_fill.py ... --check 2000     # rescore 2,000 known pairs, compare with the old scores
 """
 import argparse
 import time

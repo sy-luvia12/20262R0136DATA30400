@@ -12,9 +12,9 @@ Checkpoints (pinned below, no fine-tuning):
 Instead of storing token matrices for the whole catalog, every product that appears in some
 candidate list is encoded once and scored right away against the queries that list it.
 
-    python colbert_rerank.py --mode val --dumps ~/bda_artifacts/dumps/val_r5_twdump_val.npz \
-        --out ~/bda_artifacts/colbert/val_r5.npy
-    python colbert_rerank.py --mode test --dumps r5_test.npz r7_test.npz --out r5.npy r7.npy
+    python experiments/colbert_rerank.py --mode val --dumps work/dumps/val_r5_twdump_val.npz \
+        --out work/colbert/val_r5.npy
+    python experiments/colbert_rerank.py --mode test --dumps r5_test.npz r7_test.npz --out r5.npy r7.npy
 """
 
 from __future__ import annotations

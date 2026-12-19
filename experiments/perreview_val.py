@@ -5,7 +5,7 @@ training) so the result is not mixed up with twin matching. Candidates are the t
 of the set embedding; each candidate gets the set cosine plus a weighted aggregate of the
 five per-review cosines.
 
-    python perreview_val.py --emb ~/bda_artifacts/emb --tag r5
+    python experiments/perreview_val.py --emb work/emb --tag r5
 """
 import sys as _sys, pathlib as _pl
 _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "src"))  # shared modules live in src/

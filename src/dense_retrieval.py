@@ -23,7 +23,6 @@ SEED = 42
 TOP_K = 10
 # E5 v1 (Wang et al., 2022, arXiv:2212.03533): pre-trained on CCPairs (Reddit, StackExchange, Wikipedia,
 # S2ORC, Common Crawl, news) and fine-tuned on MS-MARCO, NQ and NLI, with no Amazon data.
-# The v2 checkpoints are not allowed: their training data is not documented.
 MODEL_NAME = "intfloat/e5-base"
 MODEL_REVISION = "b533fe4636f4a2507c08ddab40644d20b0006d6a"
 WORD_RE = re.compile(r"\S+")
@@ -73,15 +72,14 @@ def seed_everything(seed: int) -> None:
     torch.backends.cudnn.benchmark = False
 
 
-def load_encoder(cache_dir: Path):
+def load_encoder(cache_dir: Path | None):
     if not torch.cuda.is_available():
-        raise RuntimeError("CUDA GPU is required. Run this script on the SageMaker L4 notebook.")
-    cache_dir.mkdir(parents=True, exist_ok=True)
+        raise RuntimeError("A CUDA GPU is required.")
     tokenizer = AutoTokenizer.from_pretrained(
-        MODEL_NAME, revision=MODEL_REVISION, cache_dir=str(cache_dir), trust_remote_code=False
+        MODEL_NAME, revision=MODEL_REVISION, cache_dir=cache_dir and str(cache_dir), trust_remote_code=False
     )
     model = AutoModel.from_pretrained(
-        MODEL_NAME, revision=MODEL_REVISION, cache_dir=str(cache_dir), trust_remote_code=False
+        MODEL_NAME, revision=MODEL_REVISION, cache_dir=cache_dir and str(cache_dir), trust_remote_code=False
     )
     device = torch.device("cuda")
     model.to(device)
@@ -626,7 +624,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("dense_validate", "finetune_validate", "hybrid_validate", "ltr_validate", "review_mean_validate", "stage2_validate", "stage2_submit", "submit"), required=True)
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
-    parser.add_argument("--cache-dir", type=Path, default=Path("/home/ec2-user/SageMaker/hf"))
+    parser.add_argument("--cache-dir", type=Path, default=None, help="Hugging Face cache folder (default: the standard Hugging Face cache)")
     parser.add_argument("--output", type=Path, default=Path("outputs/2025320513_dense.csv"))
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--validation-fraction", type=float, default=0.2)

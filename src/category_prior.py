@@ -8,7 +8,7 @@ while the test queries look close to uniform over the 500 leaves (about 19,858 /
 3. Per product: bias = 0.02 * log((40 + 5) / (count + 5)) for its category (0.02 is one nat at the
    row temperature in tune_meta.final_scores); --group averages the counts over the three quota groups.
 
-  python category_prior.py --submission outputs/2025320513_final.csv --out work/bias_cat.npy
+  python src/category_prior.py --submission outputs/2025320513_final.csv --out work/bias_cat.npy
 """
 import argparse
 import csv

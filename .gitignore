@@ -1,18 +1,18 @@
-# Course data is provided separately and must not be pushed to GitHub.
+# Course data (distributed separately)
 data/
 
-# Generated outputs and local environments
-*_final.csv
-__pycache__/
-.venv/
-models/
+# Generated files
 outputs/
+work/
+logs/
+*_final.csv
 *.pt
 *.safetensors
+models/
+__pycache__/
+.venv/
 
-# Keep the supplied assignment brief local
+# Local only
 /final_project.pdf
-
-# Report drafts stay local (the report is submitted on LMS)
 report/
 report_cases.md

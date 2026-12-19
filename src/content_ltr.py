@@ -14,9 +14,9 @@ product no training review set points to), over the top-K dense candidates. The 
 (z-scored per query) is folded into the dump: p_score <- p_score + lam * s for the top-K products, so
 the twin, column normalisation, blend and cross-encoder steps run unchanged on the new dump.
 
-  python content_ltr.py --val-dump work/val/r5_twdump_val.npz --lam 0.01 \
+  python src/content_ltr.py --val-dump work/val/r5_twdump_val.npz --lam 0.01 \
       --out-val work/val/r5c_twdump_val.npz                                     # CV predictions
-  python content_ltr.py --val-dump work/val/r5_twdump_val.npz --lam 0.01 \
+  python src/content_ltr.py --val-dump work/val/r5_twdump_val.npz --lam 0.01 \
       --test-dumps work/full/r5_twdump_test.npz --out-test work/full/r5c_twdump_test.npz
 """
 

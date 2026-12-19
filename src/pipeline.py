@@ -6,7 +6,7 @@ Stages (each writes its result under --work-dir so later stages can be re-run al
   mine      turn retrieved training candidates into hard-negative lists
   cross     fine-tune a cross-encoder reranker with a listwise loss on hard negatives
   rerank    score evaluation candidates with the cross-encoder
-  final     combine scores, exclude products already linked to training reviews,
+  final     combine scores (optionally excluding products linked to training reviews),
             normalise scores across queries, then evaluate or write the Kaggle CSV
 
 --split val  : encoder/reranker see 16,000 training queries; the seed-42 4,000 are held out.
@@ -64,11 +64,11 @@ def work_path(args, name: str) -> Path:
 
 # ----------------------------------------------------------------------------- encoder
 
-def load_bi_encoder(path: str | Path | None, cache_dir: Path):
+def load_bi_encoder(path: str | Path | None, cache_dir: Path | None):
     source = str(path) if path else MODEL_NAME
     kwargs = {} if path else {"revision": MODEL_REVISION}
-    tokenizer = AutoTokenizer.from_pretrained(source, cache_dir=str(cache_dir), **kwargs)
-    model = AutoModel.from_pretrained(source, cache_dir=str(cache_dir), **kwargs).cuda()
+    tokenizer = AutoTokenizer.from_pretrained(source, cache_dir=cache_dir and str(cache_dir), **kwargs)
+    model = AutoModel.from_pretrained(source, cache_dir=cache_dir and str(cache_dir), **kwargs).cuda()
     return tokenizer, model
 
 
@@ -400,9 +400,9 @@ def train_cross(args):
     passages = [dr.product_passage(item) for item in catalog]
     queries = query_texts(train_q, args.ce_words_per_review)
     mined = json.loads(work_path(args, f"{args.name}_neg.json").read_text())
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, revision=MODEL_REVISION, cache_dir=str(args.cache_dir))
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, revision=MODEL_REVISION, cache_dir=args.cache_dir and str(args.cache_dir))
     model = AutoModelForSequenceClassification.from_pretrained(
-        MODEL_NAME, revision=MODEL_REVISION, cache_dir=str(args.cache_dir), num_labels=1).cuda()
+        MODEL_NAME, revision=MODEL_REVISION, cache_dir=args.cache_dir and str(args.cache_dir), num_labels=1).cuda()
     model.gradient_checkpointing_enable()
     model.train()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.ce_learning_rate, weight_decay=0.01)
@@ -615,8 +615,8 @@ def main():
     p.add_argument("--split", choices=("val", "full"), default="val")
     p.add_argument("--name", default="enc")
     p.add_argument("--data-dir", type=Path, default=Path("data"))
-    p.add_argument("--work-dir", type=Path, default=Path("/home/ec2-user/SageMaker/work"))
-    p.add_argument("--cache-dir", type=Path, default=Path("/home/ec2-user/SageMaker/hf"))
+    p.add_argument("--work-dir", type=Path, default=Path("work"))
+    p.add_argument("--cache-dir", type=Path, default=None, help="Hugging Face cache folder (default: the standard Hugging Face cache)")
     p.add_argument("--output", type=Path, default=Path("outputs/2025320513_final.csv"))
     p.add_argument("--seed", type=int, default=dr.SEED)
     p.add_argument("--negatives", default=None)

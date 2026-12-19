@@ -10,9 +10,9 @@ Queries are a random 3-5 review subset of each training review set (validation q
 reviews, test queries 5). Hard negatives come from an E5 v1 encoder's mined lists (pipeline.py mine).
 
     # validation run: train on the 16,000-set split, report R@10 on the 4,000 held-out sets
-    python splade_train.py --split val --negatives val_r3_neg.json --out ~/bda_artifacts/splade_ft_val
+    python experiments/splade/splade_train.py --split val --negatives val_r3_neg.json --out work/splade_ft_val
     # full run: all 20,000 sets, for the test set
-    python splade_train.py --split full --negatives full_r1all_neg.json --out ~/bda_artifacts/splade_ft_full
+    python experiments/splade/splade_train.py --split full --negatives full_r1all_neg.json --out work/splade_ft_full
 
 Resumable: a checkpoint (model + optimizer + step) is written every --ckpt-every steps to
 OUT/ckpt.pt and picked up on restart (Colab sessions get cut).
