@@ -8,6 +8,7 @@ well as the BM25 and dense-retrieval baselines reported in the report.
 
 ```
 run_all.sh            entry point: reproduces outputs/2025320513_final.csv
+reproduce_final.sh    rebuilds the final CSV from the released intermediate files (CPU)
 requirements.txt      CPU baseline (NumPy)
 requirements-gpu.txt  final pipeline (Transformers, LightGBM, scikit-learn; needs CUDA PyTorch)
 src/                  final pipeline and shared modules
@@ -67,6 +68,33 @@ checks it with `src/check_submission.py`.
 
 Validation numbers for every step and the Kaggle public score of each submission are in
 [`docs/experiments.md`](docs/experiments.md).
+
+## Released intermediate files
+
+The fine-tuned models and the intermediate files of the submitted run are too large for Git and
+are shared separately:
+
+**Download:** [`bda_final_artifacts.zip`](https://drive.google.com/drive/folders/1fjv1DszVxn1phf2kC-yz9OI37rYpxfjU) (2.1 GB, Google Drive, MD5 `81ff68e565a52c7d2a74ccf3125b81eb`)
+
+Extract it in the repository root. This creates `work/` in the layout `run_all.sh` uses, with
+`work/MD5SUMS` for checking the files. Then the final submission can be rebuilt on CPU in about a
+minute. The script runs the last command of stage 11 on the saved files:
+
+```bash
+./reproduce_final.sh   # writes outputs/2025320513_final.csv, identical to the submitted file
+```
+
+| File in `work/` | Contents |
+|---|---|
+| `full/r{5,7,8,9,10}y_twdump_test.npz` | Test candidates and scores of the five E5-large encoders after the content ranker (stages 7-11) |
+| `full/fin10_ret.npz`, `full/fin10_ce.npy` | Cross-encoder scores for the five-way top-30 pairs (stage 11) |
+| `full/cat_bias10.npy` | Category prior bias (stage 11) |
+| `val/r3_pseudo.json`, `full/fin_pseudo.json`, `full/fin8_pseudo.json`, `full/fin9_pseudo.json` | Pseudo-labels of each self-training round |
+| `full/r1all_neg.json`, `val/r5_twdump_val.npz`, `splade/` | Hard negatives, validation dump for the content ranker, zero-shot SPLADE vectors |
+| `val/r3_cross/`, `val/r5/`, `full/r7/` | Fine-tuned cross-encoder and E5-large dual encoders A and B (fp16 safetensors) |
+
+The fine-tuned weights of the encoders from rounds 2-4 (r8, r9, r10) were not kept; their test
+dumps above are what the final blend uses.
 
 ## Data and model rules
 
