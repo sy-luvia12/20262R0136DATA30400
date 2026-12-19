@@ -110,5 +110,5 @@ python dense_retrieval.py --mode stage2_submit --data-dir data --epochs 1 \
 ```
 
 The dense experiment requires the assigned SageMaker CUDA GPU. It uses the pinned
-`intfloat/e5-base-v2` model revision and keeps its model cache under
+`intfloat/e5-base` (E5 v1) model revision and keeps its model cache under
 `/home/ec2-user/SageMaker/hf` so the cache survives instance stops.
